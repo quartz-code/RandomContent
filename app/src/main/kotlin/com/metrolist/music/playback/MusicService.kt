@@ -255,7 +255,6 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import timber.log.Timber
 import java.io.ObjectInputStream
-import java.io.ObjectOutputStream
 import java.time.LocalDateTime
 import javax.inject.Inject
 import kotlin.random.Random
@@ -549,7 +548,7 @@ class MusicService :
     )
 
     // Flag to bypass cache when quality changes - forces fresh stream fetch
-    private val bypassCacheForQualityChange = mutableSetOf<String>()
+    private val bypassCacheForQualityChange = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     private var currentMediaIdRetryCount = mutableMapOf<String, Int>()
     private val MAX_RETRY_PER_SONG = 3
@@ -824,25 +823,22 @@ class MusicService :
                     Timber.tag(TAG).i("QUALITY CHANGED: $oldQuality -> $newQuality")
 
                     val mediaId = player.currentMediaItem?.mediaId ?: return@collect
-                    val currentPosition = player.currentPosition
-                    val wasPlaying = player.isPlaying
+                    // Explicit downloads have their own format. Never evict or mix their
+                    // bytes with a different streaming quality, even mid-download.
+                    if (mediaId in downloadUtil.downloads.value || downloadCache.getCachedSpans(mediaId).isNotEmpty() ||
+                        !isNetworkConnected.value || castConnectionHandler?.isCasting?.value == true
+                    ) return@collect
                     val currentIndex = player.currentMediaItemIndex
-
-                    Timber.tag(TAG).i("RELOADING STREAM: $mediaId at position ${currentPosition}ms")
-
+                    val generation = queueRequests.generation
                     songUrlCache.invalidate(mediaId)
-
-                    // CRITICAL: Clear caches synchronously to prevent format parsing errors
-                    runBlocking(Dispatchers.IO) {
-                        try {
-                            playerCache.removeResource(mediaId)
-                            downloadCache.removeResource(mediaId)
-                            Timber.tag(TAG).d("Cleared player and download cache for $mediaId")
-                        } catch (e: Exception) {
-                            Timber.tag(TAG).e(e, "Failed to clear cache for $mediaId")
-                        }
+                    withContext(Dispatchers.IO) {
+                        runCatching { playerCache.removeResource(mediaId) }
+                            .onFailure { Timber.tag(TAG).w(it, "Failed to clear streaming cache") }
                     }
-
+                    if (taskCleared || generation != queueRequests.generation || player.currentMediaItemIndex != currentIndex ||
+                        player.currentMediaItem?.mediaId != mediaId || mediaId in downloadUtil.downloads.value
+                    ) return@collect
+                    val currentPosition = player.currentPosition
                     // Set bypass flag so resolver skips cache checks
                     bypassCacheForQualityChange.add(mediaId)
                     Timber.tag(TAG).d("Set bypass cache flag for $mediaId")
@@ -850,9 +846,6 @@ class MusicService :
                     player.stop()
                     player.seekTo(currentIndex, currentPosition)
                     player.prepare()
-                    if (wasPlaying) {
-                        player.play()
-                    }
                 }
         }
 
@@ -1193,6 +1186,15 @@ class MusicService :
             dataStore.data.map { it[AutoLoadMoreKey] ?: true }.distinctUntilChanged().collect { cachedAutoLoadMore = it }
         }
         if (startupPrefs!![PersistentQueueKey] ?: true) {
+            val playerStateFile = filesDir.resolve(PERSISTENT_PLAYER_STATE_FILE)
+            val state = if (playerStateFile.exists()) {
+                runCatching {
+                    ObjectInputStream(playerStateFile.inputStream().buffered()).use { it.readObject() as PersistPlayerState }
+                }.onFailure {
+                    Timber.tag(TAG).w(it, "Ignoring unreadable playback position")
+                    playerStateFile.delete()
+                }.getOrNull()
+            } else null
             val queueFile = filesDir.resolve(PERSISTENT_QUEUE_FILE)
             if (queueFile.exists()) {
                 runCatching {
@@ -1201,8 +1203,11 @@ class MusicService :
                             oos.readObject() as PersistQueue
                         }
                     }
-                }.onSuccess { queue ->
+                }.onSuccess { saved ->
                     runCatching {
+                        // Merge before playback starts so a late seek never overrides a user action.
+                        val position = state?.resumePosition(queueFile.lastModified(), saved.mediaItemIndex, saved.position)
+                        val queue = saved.copy(position = position ?: saved.position)
                         val plainQueue = queue.toQueue()
                         scope.launch {
                             playerInitialized.first { it }
@@ -1250,47 +1255,23 @@ class MusicService :
                     runCatching {
                         automixItems.value = queue.items.map { it.toMediaItem() }
                     }.onFailure { error ->
-                        Timber.tag(TAG).w(error, "Failed to restore automix queue, clearing data")
-                        clearPersistedQueueFiles()
+                        Timber.tag(TAG).w(error, "Failed to restore automix queue")
+                        automixFile.delete()
                     }
                 }.onFailure { error ->
-                    Timber.tag(TAG).w(error, "Failed to read automix queue, clearing data")
-                    clearPersistedQueueFiles()
-                }
-            }
-
-            val playerStateFile = filesDir.resolve(PERSISTENT_PLAYER_STATE_FILE)
-            if (playerStateFile.exists()) {
-                runCatching {
-                    playerStateFile.inputStream().use { fis ->
-                        ObjectInputStream(fis).use { oos ->
-                            oos.readObject() as PersistPlayerState
-                        }
-                    }
-                }.onSuccess { playerState ->
-                    scope.launch {
-                        delay(1000) // Wait for queue to be loaded
-                        // Don't restore repeat/shuffle from playerState as they are already set from DataStore (source of truth)
-                        // player.repeatMode = playerState.repeatMode
-                        // player.shuffleModeEnabled = playerState.shuffleModeEnabled
-                        playerVolume.value = playerState.volume
-
-                        if (queueRequests.isRestored && playerState.currentMediaItemIndex < player.mediaItemCount) {
-                            player.seekTo(playerState.currentMediaItemIndex, playerState.currentPosition)
-                        }
-                    }
-                }.onFailure { error ->
-                    Timber.tag(TAG).w(error, "Failed to read player state, clearing data")
-                    clearPersistedQueueFiles()
+                    Timber.tag(TAG).w(error, "Failed to read automix queue")
+                    automixFile.delete()
                 }
             }
         }
 
         // Save queue periodically to prevent queue loss from crash or force kill
         scope.launch {
+            var previousTimeline: java.lang.ref.WeakReference<Timeline>? = null
             while (isActive) {
                 delay(60.seconds)
-                if (cachedPersistentQueue) {
+                if (cachedPersistentQueue && previousTimeline?.get() !== player.currentTimeline) {
+                    previousTimeline = java.lang.ref.WeakReference(player.currentTimeline)
                     saveQueueToDisk()
                 }
             }
@@ -1436,10 +1417,9 @@ class MusicService :
             AudioManager.AUDIOFOCUS_LOSS -> {
                 hasAudioFocus = false
                 audioFocusVolumeMultiplier.value = 1f
-                wasPlayingBeforeAudioFocusLoss = player.isPlaying
-                if (player.isPlaying) {
-                    player.pause()
-                }
+                wasPlayingBeforeAudioFocusLoss = false
+                pausedDueToNetworkError = false
+                if (player.playWhenReady) player.pause()
                 abandonAudioFocus()
                 lastAudioFocusState = focusChange
             }
@@ -1447,17 +1427,13 @@ class MusicService :
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                 hasAudioFocus = false
                 audioFocusVolumeMultiplier.value = 1f
-                wasPlayingBeforeAudioFocusLoss = player.isPlaying
-                if (player.isPlaying) {
-                    player.pause()
-                }
+                wasPlayingBeforeAudioFocusLoss = wasPlayingBeforeAudioFocusLoss || player.playWhenReady
+                if (player.playWhenReady) player.pause()
                 lastAudioFocusState = focusChange
             }
 
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                hasAudioFocus = false
                 audioFocusVolumeMultiplier.value = 0.2f
-                wasPlayingBeforeAudioFocusLoss = player.isPlaying
                 if (player.isPlaying) {
                     applyEffectiveVolume()
                 }
@@ -1478,6 +1454,7 @@ class MusicService :
 
         audioFocusRequest?.let { request ->
             val result = audioManager.requestAudioFocus(request)
+            wasPlayingBeforeAudioFocusLoss = result == AudioManager.AUDIOFOCUS_REQUEST_DELAYED
             hasAudioFocus = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
             return hasAudioFocus
         }
@@ -1485,12 +1462,9 @@ class MusicService :
     }
 
     private fun abandonAudioFocus() {
-        if (hasAudioFocus) {
-            audioFocusRequest?.let { request ->
-                audioManager.abandonAudioFocusRequest(request)
-                hasAudioFocus = false
-            }
-        }
+        wasPlayingBeforeAudioFocusLoss = false
+        hasAudioFocus = false
+        audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
     }
 
     private fun clearPersistedQueueFiles() {
@@ -1516,7 +1490,7 @@ class MusicService :
 
         if (retryCount >= MAX_RETRY_COUNT) {
             Timber.tag(TAG).w("Max retry count ($MAX_RETRY_COUNT) reached, pausing until network returns")
-            pausedDueToNetworkError = true
+            pausedDueToNetworkError = player.playWhenReady
             stopOnError()
             retryCount = 0
             // Don't schedule another backoff job — we're out of attempts for now — but stay
@@ -2558,6 +2532,9 @@ class MusicService :
         initialBufferRecoveryAttemptedMediaId = null
         retryJob?.cancel()
         retryJob = null
+        retryCount = 0
+        waitingForNetworkConnection.value = false
+        pausedDueToNetworkError = false
         updateInitialBufferRecovery(player.playbackState)
 
         previousEpisodeId?.let { episodeId ->
@@ -2807,6 +2784,8 @@ class MusicService :
                 val focusGranted = requestAudioFocus()
                 if (focusGranted) {
                     openAudioEffectSession()
+                } else {
+                    player.pause()
                 }
             } else if (player.playbackState == Player.STATE_IDLE) {
                 closeAudioEffectSession()
@@ -3071,6 +3050,12 @@ class MusicService :
             .w(error, "Player error occurred for $mediaId: errorCode=${error.errorCode}, message=${error.message}")
         reportException(error)
 
+        // Preserve downloaded ranges and the per-track retry budget during an outage.
+        if (isNetworkRelatedError(error) && !connectivityObserver.isCurrentlyConnected()) {
+            waitOnNetworkError()
+            return
+        }
+
         if (mediaId != null && hasExceededRetryLimit(mediaId)) {
             Timber.tag(TAG).w("Song $mediaId has exceeded retry limit, skipping")
             markSongAsFailed(mediaId)
@@ -3078,7 +3063,7 @@ class MusicService :
             return
         }
 
-        if (mediaId != null) {
+        if (mediaId != null && !isAudioRendererError(error) && !isNetworkRelatedError(error)) {
             performAggressiveCacheClear(mediaId)
         }
 
@@ -3149,7 +3134,7 @@ class MusicService :
 
     /**
      * Performs aggressive cache clearing for a media item.
-     * Clears both player cache and download cache, plus URL cache.
+     * Clear transient ranges and the URL only. Keep explicit downloads.
      */
     private fun performAggressiveCacheClear(mediaId: String) {
         Timber.tag(TAG).d("Performing aggressive cache clear")
@@ -3221,41 +3206,17 @@ class MusicService :
         retryJob =
             scope.launch {
                 try {
-                    player.pause()
-                    Timber.tag(TAG).d("Paused playback due to AudioTrack error")
-
-                    // Wait longer for audio renderer to settle before retry
-                    // This prevents the renderer from continuing to fail in a loop
-                    delay(RETRY_DELAY_MS * 3) // 3 seconds instead of 1 second
-
-                    if (!playerInitialized.value) {
-                        Timber.tag(TAG).w("Player no longer initialized, aborting AudioTrack recovery")
-                        return@launch
-                    }
-
-                    val currentIndex = player.currentMediaItemIndex
-                    if (currentIndex != C.INDEX_UNSET) {
-                        // Seek to current position to force a clean audio renderer reinit
-                        val currentPosition = player.currentPosition
-                        player.seekTo(currentIndex, currentPosition)
-                        player.prepare()
-
-                        Timber.tag(TAG).d("Retrying playback for $mediaId after AudioTrack error")
-
-                        if (wasPlayingBeforeAudioFocusLoss) {
-                            delay(500) // Brief delay to allow renderer to be ready
-                            if (hasAudioFocus && playerInitialized.value) {
-                                if (castConnectionHandler?.isCasting?.value != true) {
-                                    player.play()
-                                }
-                            }
-                        }
-                    } else {
-                        Timber.tag(TAG).w("Invalid media item index during AudioTrack recovery")
-                        handleFinalFailure()
-                    }
+                    // A fatal renderer error already stopped the engine. Keep playWhenReady
+                    // so a pause or loss of focus during the delay is respected.
+                    delay(RETRY_DELAY_MS * 3)
+                    if (!playerInitialized.value || player.playerError == null || player.currentMediaItem?.mediaId != mediaId ||
+                        player.currentMediaItemIndex == C.INDEX_UNSET || castConnectionHandler?.isCasting?.value == true
+                    ) return@launch
+                    player.prepare()
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
-                    Timber.tag(TAG).e(e, "Error during AudioTrack error recovery")
+                    Timber.tag(TAG).e(e, "Error during AudioTrack recovery")
                     handleFinalFailure()
                 }
             }
@@ -3276,10 +3237,9 @@ class MusicService :
         retryJob?.cancel()
         retryJob =
             scope.launch {
-                performAggressiveCacheClear(mediaId)
-
                 delay(RETRY_DELAY_MS)
 
+                if (player.currentMediaItem?.mediaId != mediaId || player.playerError == null) return@launch
                 // Force re-prepare from position 0 to avoid range issues
                 val currentIndex = player.currentMediaItemIndex
                 player.seekTo(currentIndex, 0)
@@ -3306,10 +3266,9 @@ class MusicService :
             scope.launch {
                 Timber.tag(TAG).d("Handling page reload error for $mediaId")
 
-                performAggressiveCacheClear(mediaId)
-
                 // Additional delay for page reload errors as they may be rate-limited
                 delay(RETRY_DELAY_MS * 2)
+                if (player.currentMediaItem?.mediaId != mediaId || player.playerError == null) return@launch
 
                 val currentPosition = player.currentPosition
                 val currentIndex = player.currentMediaItemIndex
@@ -3461,8 +3420,8 @@ class MusicService :
         retryJob?.cancel()
         retryJob =
             scope.launch {
-                performAggressiveCacheClear(mediaId)
                 delay(RETRY_DELAY_MS)
+                if (player.currentMediaItem?.mediaId != mediaId || player.playerError == null) return@launch
 
                 val currentPosition = player.currentPosition
                 val currentIndex = player.currentMediaItemIndex
@@ -4004,6 +3963,9 @@ class MusicService :
         }
     }
 
+    // Separate preview players share the resolver and download cache, without a queue or history listeners.
+    internal fun replaySourceFactory() = createMediaSourceFactory(VolumeNormalizationAudioProcessor()) { null }
+
     private fun createMediaSourceFactory(
         normalizationProcessor: VolumeNormalizationAudioProcessor,
         playerProvider: () -> ExoPlayer?,
@@ -4090,6 +4052,7 @@ class MusicService :
         eventTime: AnalyticsListener.EventTime,
         playbackStats: PlaybackStats,
     ) {
+        if (eventTime.windowIndex !in 0 until eventTime.timeline.windowCount) return
         val mediaItem = eventTime.timeline.getWindow(eventTime.windowIndex, Timeline.Window()).mediaItem
         val historyDurationMs = dataStore[HistoryDuration]?.times(1000f) ?: 30000f
 
@@ -4152,11 +4115,7 @@ class MusicService :
                 )
 
             runCatching {
-                filesDir.resolve(PERSISTENT_QUEUE_FILE).outputStream().use { fos ->
-                    ObjectOutputStream(fos).use { oos ->
-                        oos.writeObject(persistQueue)
-                    }
-                }
+                filesDir.resolve(PERSISTENT_QUEUE_FILE).saveSnapshot(persistQueue)
                 Timber.tag(TAG).d("Queue saved successfully")
             }.onFailure {
                 Timber.tag(TAG).e(it, "Failed to save queue")
@@ -4164,11 +4123,7 @@ class MusicService :
             }
 
             runCatching {
-                filesDir.resolve(PERSISTENT_AUTOMIX_FILE).outputStream().use { fos ->
-                    ObjectOutputStream(fos).use { oos ->
-                        oos.writeObject(persistAutomix)
-                    }
-                }
+                filesDir.resolve(PERSISTENT_AUTOMIX_FILE).saveSnapshot(persistAutomix)
                 Timber.tag(TAG).d("Automix saved successfully")
             }.onFailure {
                 Timber.tag(TAG).e(it, "Failed to save automix")
@@ -4193,13 +4148,9 @@ class MusicService :
             playbackState = player.playbackState,
         )
         // While paused nothing changes, so skip the periodic rewrite.
-        if (playerState == lastSavedPlayerState) return
+        if (playerState == lastSavedPlayerState?.copy(timestamp = playerState.timestamp)) return
         runCatching {
-            filesDir.resolve(PERSISTENT_PLAYER_STATE_FILE).outputStream().use { fos ->
-                ObjectOutputStream(fos).use { oos ->
-                    oos.writeObject(playerState)
-                }
-            }
+            filesDir.resolve(PERSISTENT_PLAYER_STATE_FILE).saveSnapshot(playerState)
             lastSavedPlayerState = playerState
             Timber.tag(TAG).d("Player state saved successfully")
         }.onFailure {
@@ -4311,9 +4262,11 @@ class MusicService :
         }
 
         val currentMetadata = player.currentMediaItem?.metadata
-        if (currentMetadata?.isEpisode == true && player.currentPosition > 0) {
+        val finalPosition = player.currentPosition
+        if (currentMetadata?.isEpisode == true && finalPosition > 0) {
             runBlocking(Dispatchers.IO) {
-                database.updatePlaybackPosition(currentMetadata.id, player.currentPosition)
+                runCatching { database.updatePlaybackPosition(currentMetadata.id, finalPosition) }
+                    .onFailure { Timber.tag(TAG).w(it, "Could not save final episode position") }
             }
         }
 
@@ -4389,6 +4342,10 @@ class MusicService :
     fun stopOnTaskClear() {
         if (taskCleared) return
         taskCleared = true
+        retryJob?.cancel()
+        initialBufferRecoveryJob?.cancel()
+        waitingForNetworkConnection.value = false
+        pausedDueToNetworkError = false
         queueRequests.replace()
         crossfadeJob?.cancel()
         crossfadeJob = null

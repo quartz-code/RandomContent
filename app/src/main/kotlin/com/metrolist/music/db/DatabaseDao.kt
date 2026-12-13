@@ -552,6 +552,7 @@ interface DatabaseDao {
                       LIMIT :limit
                       OFFSET :offset)
                      ON artist.id = artistId
+        ORDER BY totalPlayTime DESC, artist.id
     """,
     )
     fun mostPlayedArtists(
@@ -614,8 +615,26 @@ interface DatabaseDao {
     suspend fun pulseMostPlayed(from: LocalDateTime, limit: Int): List<String>
 
     // Pulse: recaps. Reads only; the event table is unchanged.
-    @Query("SELECT timestamp, playTime FROM event WHERE timestamp >= :from AND timestamp < :to")
+    @Query("SELECT timestamp, playTime, songId FROM event WHERE timestamp >= :from AND timestamp < :to AND playTime > 0")
     suspend fun recapPlays(from: LocalDateTime, to: LocalDateTime): List<com.metrolist.music.pulse.recap.RecapPlayRow>
+
+    @Query("""
+        SELECT e.songId FROM event e
+        WHERE e.timestamp >= :from AND e.timestamp < :to AND e.playTime > 0
+          AND (:artist IS NULL OR e.songId IN (SELECT songId FROM song_artist_map WHERE artistId = :artist))
+          AND (:album IS NULL OR e.songId IN (SELECT songId FROM song_album_map WHERE albumId = :album))
+          AND (:newOnly = 0 OR NOT EXISTS (
+              SELECT 1 FROM event old WHERE old.songId = e.songId AND old.timestamp < :from AND old.playTime > 0
+          ))
+        GROUP BY e.songId ORDER BY SUM(e.playTime) DESC, e.songId LIMIT 1
+    """)
+    suspend fun recapLead(
+        from: LocalDateTime,
+        to: LocalDateTime,
+        artist: String? = null,
+        album: String? = null,
+        newOnly: Boolean = false,
+    ): String?
 
     /** Songs first heard in the range. */
     @Query("SELECT COUNT(*) FROM (SELECT MIN(timestamp) AS firstHeard FROM event GROUP BY songId) WHERE firstHeard >= :from AND firstHeard < :to")

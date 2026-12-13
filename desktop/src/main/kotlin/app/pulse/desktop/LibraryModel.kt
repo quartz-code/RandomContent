@@ -26,8 +26,13 @@ class LibraryModel(private val scope: CoroutineScope) {
     private val _failed = MutableStateFlow(false)
     val failed: StateFlow<Boolean> = _failed.asStateFlow()
 
+    private var revision = 0L
+    private val pending = mutableSetOf<String>()
+
     fun refresh() {
+        val request = ++revision
         if (!Account.signedIn) {
+            pending.clear()
             _liked.value = null
             _playlists.value = null
             _likedIds.value = emptySet()
@@ -37,20 +42,22 @@ class LibraryModel(private val scope: CoroutineScope) {
         scope.launch {
             YouTube.playlist("LM").completed()
                 .onSuccess { page ->
+                    if (request != revision) return@launch
                     val tracks = page.songs.map(Track::from)
                     _liked.value = tracks
                     _likedIds.value = tracks.map { it.videoId }.toSet()
                 }
-                .onFailure { _failed.value = true; _liked.value = emptyList() }
+                .onFailure { if (request == revision) { _failed.value = true; _liked.update { it ?: emptyList() } } }
         }
         scope.launch {
             YouTube.library("FEmusic_liked_playlists").completed()
                 .onSuccess { page ->
+                    if (request != revision) return@launch
                     _playlists.value = page.items.filterIsInstance<PlaylistItem>()
                         .filterNot { it.id == "LM" || it.id == "SE" }
                         .map { Playlist(it.id, it.title, it.songCountText ?: it.author?.name, it.thumbnail) }
                 }
-                .onFailure { _failed.value = true; _playlists.value = emptyList() }
+                .onFailure { if (request == revision) { _failed.value = true; _playlists.update { it ?: emptyList() } } }
         }
     }
 
@@ -59,13 +66,25 @@ class LibraryModel(private val scope: CoroutineScope) {
 
     /** Likes go to the account at once, as on the phone; the heart flips before the answer comes. */
     fun toggleLike(track: Track) {
-        val like = track.videoId !in _likedIds.value
-        _likedIds.update { if (like) it + track.videoId else it - track.videoId }
-        _liked.update { list -> list?.let { if (like) listOf(track) + it else it.filterNot { t -> t.videoId == track.videoId } } }
-        scope.launch {
-            YouTube.likeVideo(track.videoId, like).onFailure {
-                _likedIds.update { if (like) it - track.videoId else it + track.videoId }
+        val id = track.videoId
+        val owner = Account.info.value ?: return
+        if (!pending.add(id)) return
+        val like = id !in _likedIds.value
+        val index = _liked.value?.indexOfFirst { it.videoId == id } ?: -1
+        fun applyLiked(value: Boolean) {
+            _likedIds.update { if (value) it + id else it - id }
+            _liked.update { tracks ->
+                tracks?.filterNot { it.videoId == id }?.toMutableList()?.apply {
+                    if (value) add(index.coerceIn(0, size), track)
+                }
             }
+        }
+        applyLiked(like)
+        scope.launch {
+            val result = YouTube.likeVideo(id, like)
+            if (owner !== Account.info.value) return@launch
+            pending.remove(id)
+            applyLiked(if (result.isSuccess) like else !like)
         }
     }
 }

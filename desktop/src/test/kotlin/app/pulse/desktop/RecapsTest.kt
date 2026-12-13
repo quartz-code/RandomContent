@@ -26,6 +26,20 @@ class RecapsTest {
     )
 
     @Test
+    fun invalidDurationsDoNotChangeRankingsOrDiscoveries() {
+        val entries = listOf(
+            play("a", "One", at(2026, 9, 1, 0), 0),
+            play("a", "One", at(2026, 10, 1, 0), 30),
+            play("b", "Two", at(2026, 10, 2, 0), -1),
+        )
+        val recap = Recaps.build(entries, RecapPeriod(2026, 10), utc)
+        assertEquals(1, recap.newSongs)
+        assertEquals(1, recap.artistCount)
+        assertEquals(1, recap.songCount)
+        assertEquals(2, Recaps.list(entries, utc).size)
+    }
+
+    @Test
     fun aMonthFromThisComputersPlays() {
         val recap = Recaps.build(history, RecapPeriod(2026, 10), utc)
         assertEquals(95L, recap.numbers.minutes)

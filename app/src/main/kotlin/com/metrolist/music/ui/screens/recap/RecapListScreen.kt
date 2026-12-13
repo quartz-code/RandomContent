@@ -21,8 +21,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -36,6 +34,7 @@ import com.metrolist.music.pulse.recap.RecapEntry
 import com.metrolist.music.pulse.recap.RecapPeriod
 import com.metrolist.music.pulse.recap.RecapRepository
 import com.metrolist.music.ui.player.LocalPulseArtworkColor
+import com.metrolist.music.ui.player.RecapPrint
 import com.metrolist.music.ui.player.PlayerTheme
 import com.metrolist.music.ui.player.PulsePlayerBackground
 import com.metrolist.music.ui.player.baseBackground
@@ -48,20 +47,17 @@ import com.metrolist.music.ui.screens.settings.PulseScreenScaffold
 @Composable
 fun RecapListScreen(navController: NavController) {
     val database = LocalDatabase.current
-    val entries by produceState<List<RecapEntry>?>(null) { value = runCatching { RecapRepository.entries(database) }.getOrDefault(emptyList()) }
     val theme = rememberPlayerTheme()
     PulseScreenScaffold(navController, stringResource(R.string.recap_title)) {
-        IntroCard(stringResource(R.string.recap_list_intro))
+        IntroCard(replayWords()["ARCHIVE"].first)
         Spacer(Modifier.height(16.dp))
-        val list = entries
-        when {
-            list == null -> Unit
-            list.isEmpty() -> Text(
+        RecapLoader("list", { RecapRepository.entries(database) }) { list ->
+            if (list.isEmpty()) Text(
                 stringResource(R.string.recap_list_empty),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            else -> list.forEach { entry ->
+            else list.forEach { entry ->
                 if (entry.period.isYear) {
                     YearCard(entry, theme) { navController.navigate("pulse/recap/${entry.period.key}") }
                 } else {
@@ -86,6 +82,7 @@ private fun YearCard(entry: RecapEntry, theme: PlayerTheme, onClick: () -> Unit)
                 .clickable(onClick = onClick),
         ) {
             PulsePlayerBackground(theme, emptyList(), null)
+            RecapPrint(year = true, accent = p.accent)
             Column(Modifier.padding(20.dp).align(Alignment.BottomStart)) {
                 Text(periodTitle(entry.period), style = MaterialTheme.typography.headlineMedium, color = p.content)
                 Text(hoursText(entry.totalMs), style = MaterialTheme.typography.bodyMedium, color = p.accent)

@@ -630,6 +630,7 @@ fun BottomSheetPlayer(
                     thumbnailUrl = mediaMetadata?.thumbnailUrl,
                     modifier = Modifier.alpha(backgroundAlpha),
                 )
+                if (backgroundAlpha > 0f) WinterLights(playerTheme.light, Modifier.alpha(backgroundAlpha))
                 if (playerTheme.motion != PlayerTheme.Motion.NONE) {
                     // Crossfade swaps the underlying player, so the session is read again per song.
                     val audioSessionId = remember(mediaMetadata?.id) { playerConnection.player.audioSessionId }

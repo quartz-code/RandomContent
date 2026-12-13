@@ -23,6 +23,8 @@ class AudioEngine {
     /** Interleaved 16-bit samples just played, for the bars and wave behind the player. */
     @Volatile var onSamples: ((ShortArray, Int) -> Unit)? = null
 
+    // The device frame counter excludes pauses and does not jump when the decoder seeks.
+    val heardMs: Long get() = session?.heardMs() ?: 0L
     val positionMs: Long get() = session?.positionMs() ?: 0L
     val durationMs: Long get() = session?.durationMs ?: 0L
     val isPlaying: Boolean get() = session?.let { !it.paused && !it.finished } ?: false
@@ -59,6 +61,9 @@ class AudioEngine {
         @Volatile private var baseFrames = 0L
         @Volatile private var line: SourceDataLine? = null
 
+        @Volatile private var finalFrames = 0L
+        fun heardMs() = (line?.longFramePosition ?: finalFrames).coerceAtLeast(0) * 1000 / Decoder.SAMPLE_RATE
+
         fun positionMs(): Long {
             val l = line ?: return basePositionMs
             val pending = seekRequest.get()
@@ -86,73 +91,79 @@ class AudioEngine {
                 try {
                     run()
                 } catch (t: Throwable) {
+                    finished = true
                     if (!stopped) onError(t)
                 }
             }
         }
 
         private fun run() {
-            val grabber = Decoder.open(file)
-            durationMs = grabber.lengthInTime / 1000
-            val format = AudioFormat(Decoder.SAMPLE_RATE.toFloat(), 16, Decoder.CHANNELS, true, false)
-            val out = AudioSystem.getSourceDataLine(format)
-            // About 200 ms of buffer: short enough that pause and seek feel instant.
-            out.open(format, Decoder.SAMPLE_RATE * Decoder.CHANNELS * 2 / 5)
-            out.start()
-            line = out
+            Decoder.open(file).use { grabber ->
+                if (stopped) return
+                durationMs = grabber.lengthInTime / 1000
+                val format = AudioFormat(Decoder.SAMPLE_RATE.toFloat(), 16, Decoder.CHANNELS, true, false)
+                AudioSystem.getSourceDataLine(format).use { out ->
+                    out.open(format, Decoder.SAMPLE_RATE * Decoder.CHANNELS * 2 / 5)
+                    out.start()
+                    line = out
+                    try {
+                        pump(grabber, out)
+                    } finally {
+                        finalFrames = out.longFramePosition
+                        line = null
+                    }
+                }
+            }
+        }
+
+        private fun pump(grabber: org.bytedeco.javacv.FFmpegFrameGrabber, out: SourceDataLine) {
             var bytes = ByteArray(0)
             var shorts = ShortArray(0)
-            try {
-                while (!stopped) {
-                    val seekTo = seekRequest.getAndSet(-1)
-                    if (seekTo >= 0) {
-                        if (seekTo > 0 || grabber.timestamp > 0) grabber.setTimestamp(seekTo * 1000, true)
-                        out.flush()
-                        basePositionMs = seekTo
-                        baseFrames = out.longFramePosition
-                    }
-                    if (paused) {
-                        out.stop()
-                        synchronized(lock) {
-                            while (paused && !stopped && seekRequest.get() < 0) lock.wait()
-                        }
-                        if (!paused) out.start()
-                        continue
-                    }
-                    val frame = grabber.grabSamples()
-                    if (frame == null) {
-                        // The end: let the sound play out and report it once, then wait. A seek starts
-                        // the song again, as when the host of a room plays it once more.
-                        out.drain()
-                        if (!finished) {
-                            finished = true
-                            onEnded()
-                        }
-                        synchronized(lock) {
-                            while (!stopped && seekRequest.get() < 0) lock.wait()
-                        }
-                        finished = false
-                        continue
-                    }
-                    val buffer = frame.samples?.firstOrNull() as? ShortBuffer ?: continue
-                    val n = buffer.remaining()
-                    if (shorts.size < n) shorts = ShortArray(n)
-                    if (bytes.size < n * 2) bytes = ByteArray(n * 2)
-                    buffer.get(shorts, 0, n)
-                    val v = volume
-                    for (i in 0 until n) {
-                        val s = if (v >= 0.999f) shorts[i].toInt() else (shorts[i] * v).toInt()
-                        bytes[2 * i] = s.toByte()
-                        bytes[2 * i + 1] = (s shr 8).toByte()
-                    }
-                    onSamples?.invoke(shorts, n)
-                    out.write(bytes, 0, n * 2)
+            while (!stopped) {
+                val seekTo = seekRequest.getAndSet(-1)
+                if (seekTo >= 0) {
+                    if (seekTo > 0 || grabber.timestamp > 0) grabber.setTimestamp(seekTo * 1000, true)
+                    out.flush()
+                    basePositionMs = seekTo
+                    baseFrames = out.longFramePosition
                 }
-            } finally {
-                line = null
-                out.close()
-                grabber.stop()
-                grabber.release()
+                if (paused) {
+                    out.stop()
+                    synchronized(lock) {
+                        while (paused && !stopped && seekRequest.get() < 0) lock.wait()
+                    }
+                    if (!paused) out.start()
+                    continue
+                }
+                val frame = grabber.grabSamples()
+                if (frame == null) {
+                    // The end: let the sound play out and report it once, then wait. A seek starts
+                    // the song again, as when the host of a room plays it once more.
+                    out.drain()
+                    if (stopped || seekRequest.get() >= 0) continue
+                    if (!finished) {
+                        finished = true
+                        onEnded()
+                    }
+                    synchronized(lock) {
+                        while (!stopped && seekRequest.get() < 0) lock.wait()
+                    }
+                    finished = false
+                    continue
+                }
+                val buffer = frame.samples?.firstOrNull() as? ShortBuffer ?: continue
+                val n = buffer.remaining()
+                if (shorts.size < n) shorts = ShortArray(n)
+                if (bytes.size < n * 2) bytes = ByteArray(n * 2)
+                buffer.get(shorts, 0, n)
+                val v = volume
+                for (i in 0 until n) {
+                    val s = if (v >= 0.999f) shorts[i].toInt() else (shorts[i] * v).toInt()
+                    bytes[2 * i] = s.toByte()
+                    bytes[2 * i + 1] = (s shr 8).toByte()
+                }
+                onSamples?.invoke(shorts, n)
+                out.write(bytes, 0, n * 2)
             }
         }
     }

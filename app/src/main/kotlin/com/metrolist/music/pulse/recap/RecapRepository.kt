@@ -20,37 +20,48 @@ data class Recap(
     val songCount: Int,
     val artistCount: Int,
     val newSongs: Int,
+    val replay: Replay,
+    val discovery: String?,
 )
 
 object RecapRepository {
     suspend fun load(database: MusicDatabase, period: RecapPeriod): Recap = withContext(Dispatchers.IO) {
         val from = period.start
         val to = period.end
-        // The stats queries take an inclusive end; a millisecond off keeps the next period out.
+        // Rankings use (from, to], while counts use [from, to]. Room stores milliseconds.
+        val fromExclusive = from.minusNanos(1_000_000)
         val toInclusive = to.minusNanos(1_000_000)
-        val plays = database.recapPlays(from, to).map { Play(it.timestamp, it.playTime) }
+        val plays = database.recapPlays(from, to).map { Play(it.timestamp, it.playTime, it.songId) }
+        val numbers = RecapCalculator.numbers(plays, period)
+        val songs = database.mostPlayedSongsStats(fromExclusive, limit = 5, toTimeStamp = toInclusive).first().map {
+            RecapSong(
+                id = it.id,
+                title = it.title,
+                artist = it.artists.joinToString { a -> a.name }.ifBlank { it.artistName.orEmpty() },
+                thumbnailUrl = it.thumbnailUrl,
+                plays = it.songCountListened,
+                ms = it.timeListened ?: 0L,
+            )
+        }
+        val artists = database.mostPlayedArtists(fromExclusive, limit = 5, toTimeStamp = toInclusive).first().map {
+            RecapArtist(it.id, it.artist.name, it.artist.thumbnailUrl, it.timeListened ?: 0L)
+        }
+        val album = database.mostPlayedAlbums(fromExclusive, limit = 1, toTimeStamp = toInclusive).first().firstOrNull()?.let {
+            RecapAlbum(it.id, it.album.title, it.artists.joinToString { a -> a.name }, it.album.thumbnailUrl, it.timeListened ?: 0L)
+        }
+        val songCount = database.getUniqueSongCountInRange(from, toInclusive).first()
+        val newSongs = database.recapNewSongs(from, to)
+        val discovery = if (newSongs > 0) database.recapLead(from, to, newOnly = true) else null
+        val replay = replay(
+            period, plays, numbers, songs.map { it.id }, songCount, newSongs,
+            database.recapTotalMs(period.previous().start, from), discovery,
+            artists.firstOrNull()?.let { database.recapLead(from, to, artist = it.id) },
+            album?.let { database.recapLead(from, to, album = it.id) },
+        )
         Recap(
-            period = period,
-            numbers = RecapCalculator.numbers(plays, period),
-            songs = database.mostPlayedSongsStats(from, limit = 5, toTimeStamp = toInclusive).first().map {
-                RecapSong(
-                    id = it.id,
-                    title = it.title,
-                    artist = it.artists.joinToString { a -> a.name }.ifBlank { it.artistName.orEmpty() },
-                    thumbnailUrl = it.thumbnailUrl,
-                    plays = it.songCountListened,
-                    ms = it.timeListened ?: 0L,
-                )
-            },
-            artists = database.mostPlayedArtists(from, limit = 5, toTimeStamp = toInclusive).first().map {
-                RecapArtist(it.id, it.artist.name, it.artist.thumbnailUrl, (it.timeListened ?: 0).toLong())
-            },
-            album = database.mostPlayedAlbums(from, limit = 1, toTimeStamp = toInclusive).first().firstOrNull()?.let {
-                RecapAlbum(it.id, it.album.title, it.artists.joinToString { a -> a.name }, it.album.thumbnailUrl, it.timeListened ?: 0L)
-            },
-            songCount = database.getUniqueSongCountInRange(from, toInclusive).first(),
-            artistCount = database.getUniqueArtistCountInRange(from, toInclusive).first(),
-            newSongs = database.recapNewSongs(from, to),
+            period, numbers, songs, artists, album, songCount,
+            database.getUniqueArtistCountInRange(from, toInclusive).first(), newSongs, replay,
+            discovery?.let { database.getSongById(it)?.song?.title },
         )
     }
 

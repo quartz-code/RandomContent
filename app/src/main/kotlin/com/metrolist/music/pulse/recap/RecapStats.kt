@@ -33,7 +33,7 @@ data class RecapPeriod(val year: Int, val month: Int? = null) {
 }
 
 /** One play from the history: when it started and how long it was heard. */
-data class Play(val time: LocalDateTime, val ms: Long)
+data class Play(val time: LocalDateTime, val ms: Long, val songId: String = "")
 
 enum class PartOfDay { MORNING, DAY, EVENING, NIGHT }
 
@@ -50,6 +50,8 @@ data class RecapNumbers(
     val busiestDayMs: Long,
     /** Twelve months for a year, empty for a month. */
     val byMonth: List<Long>,
+    /** One value per calendar day for monthly posters. */
+    val byDay: List<Long> = emptyList(),
 ) {
     val minutes: Long get() = totalMs / 60_000
     val favouritePart: PartOfDay? get() = byPartOfDay.withIndex().maxByOrNull { it.value }?.takeIf { it.value > 0 }?.let { PartOfDay.entries[it.index] }
@@ -72,7 +74,9 @@ object RecapCalculator {
     }
 
     fun numbers(plays: List<Play>, period: RecapPeriod): RecapNumbers {
-        val inPeriod = plays.filter { it.time >= period.start && it.time < period.end && it.ms > 0 }
+        val start = period.start
+        val end = period.end
+        val inPeriod = plays.filter { it.time >= start && it.time < end && it.ms > 0 }
         val byDay = inPeriod.groupBy { it.time.toLocalDate() }.mapValues { (_, list) -> list.sumOf { it.ms } }
         val busiest = byDay.maxByOrNull { it.value }
         val parts = LongArray(PartOfDay.entries.size)
@@ -91,6 +95,9 @@ object RecapCalculator {
             busiestDay = busiest?.key,
             busiestDayMs = busiest?.value ?: 0L,
             byMonth = months,
+            byDay = if (period.isYear) emptyList() else List(start.toLocalDate().lengthOfMonth()) {
+                byDay[start.toLocalDate().plusDays(it.toLong())] ?: 0L
+            },
         )
     }
 
@@ -138,6 +145,6 @@ fun listRecaps(months: List<RecapEntry>): List<RecapEntry> {
 }
 
 /** Room rows for the recap queries in DatabaseDao. */
-data class RecapPlayRow(val timestamp: LocalDateTime, val playTime: Long)
+data class RecapPlayRow(val timestamp: LocalDateTime, val playTime: Long, val songId: String)
 
 data class RecapMonthRow(val month: String, val totalMs: Long)

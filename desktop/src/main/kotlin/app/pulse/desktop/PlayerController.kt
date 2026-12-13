@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -96,31 +97,31 @@ class PlayerController(private val scope: CoroutineScope, private val history: H
     private var shuffleOrder: List<Int> = emptyList()
 
     /** The song being heard, for the recap history: only time with sound counts. */
-    private class Listening(val track: Track, val startedAt: Long) {
-        var heardMs = 0L
-    }
+    private class Listening(val track: Track, val startedAt: Long)
     @Volatile private var listening: Listening? = null
     /** Songs in a row that could not be fetched; the queue stops instead of cycling through them for ever. */
     @Volatile private var failuresInRow = 0
 
-    init {
-        engine.volume = _state.value.volume
-        engine.onSamples = levels::feed
-        scope.launch {
-            var tick = System.nanoTime()
-            while (isActive) {
-                val playing = engine.isPlaying
-                val now = System.nanoTime()
-                if (playing) listening?.let { it.heardMs += (now - tick) / 1_000_000 }
-                tick = now
-                _state.update { it.copy(isPlaying = playing, positionMs = if (it.loading == null) engine.positionMs else it.positionMs, durationMs = engine.durationMs.takeIf { d -> d > 0 } ?: it.durationMs) }
-                delay(if (playing) 200 else 500)
-            }
+    private var closed = false
+    private var generation = 0L
+    private val ticker = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+        while (isActive) {
+            val playing = engine.isPlaying
+            _state.update { it.copy(isPlaying = playing, positionMs = if (it.loading == null) engine.positionMs else it.positionMs, durationMs = engine.durationMs.takeIf { d -> d > 0 } ?: it.durationMs) }
+            delay(if (playing) 200 else 500)
         }
     }
 
+    init {
+        engine.volume = _state.value.volume
+        engine.onSamples = levels::feed
+        ticker.start()
+    }
+
+    @Synchronized
     fun playQueue(tracks: List<Track>, start: Int, stream: Stream? = null) {
-        if (tracks.isEmpty() || following) return
+        if (closed || tracks.isEmpty() || following) return
+        failuresInRow = 0
         moreJob?.cancel()
         afterMore = null
         _stream.value = stream
@@ -129,6 +130,7 @@ class PlayerController(private val scope: CoroutineScope, private val history: H
         startCurrent()
     }
 
+    @Synchronized
     fun enqueue(track: Track) {
         if (following) return
         val wasEmpty = _state.value.queue.isEmpty()
@@ -137,6 +139,7 @@ class PlayerController(private val scope: CoroutineScope, private val history: H
         if (wasEmpty) playAt(0)
     }
 
+    @Synchronized
     override fun playNext(track: Track) {
         if (following) return
         val s = _state.value
@@ -150,6 +153,7 @@ class PlayerController(private val scope: CoroutineScope, private val history: H
         shuffleOrder = shifted
     }
 
+    @Synchronized
     fun removeAt(position: Int) {
         val s = _state.value
         if (following || position !in s.queue.indices || position == s.index) return
@@ -157,28 +161,32 @@ class PlayerController(private val scope: CoroutineScope, private val history: H
         rebuildShuffle()
     }
 
+    @Synchronized
     fun playAt(position: Int) {
         if (following || position !in _state.value.queue.indices) return
         _state.update { it.copy(index = position, error = null) }
         startCurrent()
     }
 
+    @Synchronized
     fun togglePlay() {
         val s = _state.value
         when {
             following || s.current == null -> Unit
             s.loading != null -> Unit
             engine.isPlaying -> engine.pause()
-            engine.durationMs > 0 && s.positionMs < s.durationMs - 500 -> engine.resume()
+            s.error == null && engine.durationMs > 0 && s.positionMs < s.durationMs - 500 -> engine.resume()
             else -> startCurrent()
         }
         _state.update { it.copy(isPlaying = engine.isPlaying) }
     }
 
+    @Synchronized
     fun next() {
         if (!following) step(+1, userAction = true)
     }
 
+    @Synchronized
     fun previous() {
         if (following) return
         if (engine.positionMs > 3_000) seekTo(0) else step(-1, userAction = true)
@@ -196,6 +204,7 @@ class PlayerController(private val scope: CoroutineScope, private val history: H
         _state.update { it.copy(volume = engine.volume) }
     }
 
+    @Synchronized
     fun toggleShuffle() {
         if (following) return
         _state.update { it.copy(shuffle = !it.shuffle) }
@@ -211,19 +220,36 @@ class PlayerController(private val scope: CoroutineScope, private val history: H
         })
     }
 
+    @Synchronized
     fun close() {
+        closed = true
+        ticker.cancel()
+        moreJob?.cancel()
+        afterMore = null
+        _stream.value = null
+        stopCurrent()
+    }
+
+    private fun stopCurrent() {
+        generation++
+        loadJob?.cancel()
+        prefetchJob?.cancel()
         finishListening()
         engine.stop()
+        levels.reset()
+        _state.update { it.copy(loading = null, isPlaying = false, positionMs = 0) }
     }
 
     /** Writes the song just heard to the history, if it was heard long enough to count. */
     private fun finishListening() {
         val done = listening ?: return
         listening = null
-        if (done.heardMs < History.MIN_PLAY_MS) return
-        history?.add(History.Entry(done.track.videoId, done.track.title, done.track.artists, done.track.thumbnail, done.startedAt, done.heardMs))
+        val heardMs = engine.heardMs
+        if (heardMs < History.MIN_PLAY_MS) return
+        history?.add(History.Entry(done.track.videoId, done.track.title, done.track.artists, done.track.thumbnail, done.startedAt, heardMs))
     }
 
+    @Synchronized
     override fun upcoming(): List<Track> {
         val s = _state.value
         if (s.index !in s.queue.indices) return emptyList()
@@ -234,18 +260,23 @@ class PlayerController(private val scope: CoroutineScope, private val history: H
 
     // ---- a guest in a Listen Together room: the room decides, these do as told ----
 
+    @Synchronized
     override fun follow(hostName: String?) {
         _state.update { it.copy(followingHost = hostName, shuffle = if (hostName != null) false else it.shuffle) }
         if (hostName != null) rebuildShuffle()
     }
 
+    @Synchronized
     override fun roomLoad(track: Track, upcoming: List<Track>, onReady: () -> Unit, onFailed: () -> Unit) {
+        moreJob?.cancel()
+        afterMore = null
         _stream.value = null
         _state.update { it.copy(queue = listOf(track) + upcoming, index = 0, error = null) }
         rebuildShuffle()
         startCurrent(autoPlay = false, onReady = onReady, onFailed = onFailed)
     }
 
+    @Synchronized
     override fun roomQueue(upcoming: List<Track>) {
         val current = _state.value.current ?: return
         _state.update { it.copy(queue = listOf(current) + upcoming, index = 0) }
@@ -307,8 +338,7 @@ class PlayerController(private val scope: CoroutineScope, private val history: H
             return
         }
         if (target == null) {
-            engine.stop()
-            _state.update { it.copy(isPlaying = false, positionMs = 0) }
+            stopCurrent()
             return
         }
         _state.update { it.copy(index = target, error = null) }
@@ -326,59 +356,80 @@ class PlayerController(private val scope: CoroutineScope, private val history: H
         if (moreJob?.isActive == true) return
         moreJob = scope.launch(Dispatchers.IO) {
             val more = runCatching { source.more() }.getOrDefault(emptyList())
-            if (_stream.value !== source) return@launch
-            val waiting = afterMore.also { afterMore = null }
-            if (more.isEmpty()) {
-                // Nothing came (no internet): the end, as for any queue.
-                if (waiting != null) {
-                    engine.stop()
-                    _state.update { it.copy(isPlaying = false, positionMs = 0) }
+            synchronized(this@PlayerController) {
+                ensureActive()
+                if (closed || _stream.value !== source) return@launch
+                moreJob = null
+                val waiting = afterMore.also { afterMore = null }
+                if (more.isEmpty()) {
+                    if (waiting != null) stopCurrent()
+                    return@launch
                 }
-                return@launch
+                _state.update { it.copy(queue = it.queue + more) }
+                shuffleOrder = shuffleOrder + (shuffleOrder.size until _state.value.queue.size)
+                waiting?.invoke()
             }
-            _state.update { it.copy(queue = it.queue + more) }
-            // Shuffled or not, the new songs come after everything already queued.
-            shuffleOrder = shuffleOrder + (shuffleOrder.size until _state.value.queue.size)
-            waiting?.invoke()
         }
     }
 
     private fun startCurrent(autoPlay: Boolean = true, onReady: (() -> Unit)? = null, onFailed: (() -> Unit)? = null) {
+        if (closed) return
         val track = _state.value.current ?: return
-        // An endless queue tops itself up while a few songs are still ahead, as the phone does.
+        afterMore = null
+        stopCurrent()
+        val request = generation
         if (_stream.value != null && _state.value.queue.size - _state.value.index <= STREAM_AHEAD) loadMore()
-        loadJob?.cancel()
-        engine.stop()
-        levels.reset()
-        // A new song, or the same one again: each time it starts is a play of its own.
-        finishListening()
-        listening = Listening(track, System.currentTimeMillis())
-        _state.update { it.copy(positionMs = 0, durationMs = (track.durationSec ?: 0) * 1000L, loading = 0f, isPlaying = false, error = null) }
+        _state.update { it.copy(durationMs = (track.durationSec ?: 0) * 1000L, loading = 0f, error = null) }
         loadJob = scope.launch(Dispatchers.IO) {
-            val file = runCatching { fetch(track) { p -> _state.update { it.copy(loading = p) } } }
-                .getOrElse { error ->
-                    if (error is kotlinx.coroutines.CancellationException) throw error
-                    _state.update { it.copy(loading = null, error = describe(error)) }
-                    onFailed?.invoke()
-                    // A song that cannot be fetched should not stop the queue (in a room, the host moves
-                    // on). Skipping, not "repeat one", and not round and round a queue that all fails.
-                    failuresInRow++
-                    delay(1_500)
-                    if (_state.value.current == track && !following && failuresInRow < maxOf(3, _state.value.queue.size)) step(+1, userAction = true)
-                    return@launch
+            val file = try {
+                fetch(track) { p ->
+                    synchronized(this@PlayerController) {
+                        if (request == generation) _state.update { it.copy(loading = p) }
+                    }
                 }
-            failuresInRow = 0
-            if (_state.value.current != track) return@launch
-            _state.update { it.copy(loading = null) }
-            engine.play(
-                file,
-                startMs = 0,
-                onEnded = { scope.launch { if (_state.value.current == track && !following) step(+1, userAction = false) } },
-                onError = { error -> _state.update { it.copy(error = describe(error), isPlaying = false) } },
-                startPaused = !autoPlay,
-            )
-            onReady?.invoke()
-            prefetchNext()
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                synchronized(this@PlayerController) {
+                    ensureActive()
+                    if (request != generation) return@launch
+                    _state.update { it.copy(loading = null, error = describe(error)) }
+                    failuresInRow++
+                    onFailed?.invoke()
+                }
+                delay(1_500)
+                synchronized(this@PlayerController) {
+                    if (request == generation && !following && failuresInRow < maxOf(3, _state.value.queue.size)) {
+                        step(+1, userAction = true)
+                    }
+                }
+                return@launch
+            }
+            synchronized(this@PlayerController) {
+                ensureActive()
+                if (request != generation) return@launch
+                failuresInRow = 0
+                listening = Listening(track, System.currentTimeMillis())
+                _state.update { it.copy(loading = null) }
+                engine.play(
+                    file,
+                    startMs = 0,
+                    onEnded = {
+                        scope.launch {
+                            synchronized(this@PlayerController) {
+                                if (request == generation && !following) step(+1, userAction = false)
+                            }
+                        }
+                    },
+                    onError = { error ->
+                        synchronized(this@PlayerController) {
+                            if (request == generation) _state.update { it.copy(error = describe(error), isPlaying = false) }
+                        }
+                    },
+                    startPaused = !autoPlay,
+                )
+                onReady?.invoke()
+                prefetchNext()
+            }
         }
     }
 

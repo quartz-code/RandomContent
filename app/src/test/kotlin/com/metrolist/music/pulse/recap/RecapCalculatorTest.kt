@@ -11,6 +11,18 @@ class RecapCalculatorTest {
         Play(LocalDateTime.of(2026, month, day, hour, 0), minutes * 60_000)
 
     @Test
+    fun leapMonthStripIncludesMidnightAndEmptyDays() {
+        val first = LocalDate.of(2024, 2, 1).atStartOfDay()
+        val plays = listOf(Play(first, 60_000), Play(first.plusDays(28), 90_000), Play(first.plusMonths(1), 500))
+        val n = RecapCalculator.numbers(plays, RecapPeriod(2024, 2))
+        assertEquals(29, n.byDay.size)
+        assertEquals(60_000L, n.byDay.first())
+        assertEquals(0L, n.byDay[1])
+        assertEquals(90_000L, n.byDay.last())
+        assertEquals(n.totalMs, n.byDay.sum())
+    }
+
+    @Test
     fun monthNumbersCountOnlyThatMonth() {
         val plays = listOf(
             play(1, 8, 10),

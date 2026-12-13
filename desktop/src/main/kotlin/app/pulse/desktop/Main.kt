@@ -225,7 +225,7 @@ fun PulseApp(
                 )
             }
         }
-        recap?.let { RecapStories(it, theme, fonts, onClose = { recap = null }) }
+        recap?.let { RecapStories(it, theme, fonts, rememberReplaySound(controller, together), onClose = { recap = null }) }
         }
         recapList?.let { entries ->
             RecapsDialog(entries, onOpen = { recapList = null; openRecap(it) }, onDismiss = { recapList = null })

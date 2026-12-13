@@ -101,6 +101,7 @@ fun PlayerPanel(
     Box(modifier.clipToBounds().background(theme.baseBackground)) {
         ThemeBackground(theme, artwork, artworkUrl)
         ThemeMotion(theme, p.accent, artwork, controller.levels, state.isPlaying)
+        com.metrolist.music.ui.player.WinterLights(theme.light)
         Column(Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 20.dp)) {
             Header(theme, p, fonts)
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {

@@ -32,6 +32,8 @@ val sharedSources by tasks.registering(Sync::class) {
     from("../innertube/src/main/kotlin")
     from("../app/src/main/kotlin") {
         include("com/metrolist/music/ui/player/PlayerTheme.kt")
+        include("com/metrolist/music/ui/player/PulsePosters.kt")
+        include("com/metrolist/music/ui/player/ListeningChart.kt")
         include("com/metrolist/music/pulse/LoginTransfer.kt")
         include("com/metrolist/music/listentogether/Protocol.kt")
         include("com/metrolist/music/listentogether/MessageCodec.kt")
@@ -41,6 +43,7 @@ val sharedSources by tasks.registering(Sync::class) {
         include("com/metrolist/music/pulse/importer/YandexMusicImport.kt")
         include("com/metrolist/music/pulse/importer/VkMusicImport.kt")
         include("com/metrolist/music/pulse/recap/RecapStats.kt")
+        include("com/metrolist/music/pulse/recap/Replay*.kt")
         include("com/metrolist/music/pulse/feed/PulseFeed.kt")
         include("com/metrolist/music/pulse/feed/YouTubePulseSource.kt")
         include("com/metrolist/music/pulse/update/PulseReleases.kt")
@@ -61,6 +64,7 @@ val sharedTests by tasks.registering(Sync::class) {
         include("com/metrolist/music/pulse/importer/YandexMusicImportTest.kt")
         include("com/metrolist/music/pulse/importer/VkMusicImportTest.kt")
         include("com/metrolist/music/pulse/recap/RecapCalculatorTest.kt")
+        include("com/metrolist/music/pulse/recap/ReplayTest.kt")
         include("com/metrolist/music/pulse/feed/PulseFeedTest.kt")
         include("com/metrolist/music/pulse/update/PulseReleasesTest.kt")
         include("com/metrolist/music/ui/screens/pulse/PulseLookTest.kt")
@@ -121,7 +125,17 @@ val composeRes by tasks.registering(Sync::class) {
         include("pulse.png")
         into("drawable")
     }
+    // Keep Replay copy and evidence labels identical on the two platforms.
+    val words = layout.projectDirectory.file("../app/src/main/res/values/metrolist_strings.xml")
+    inputs.file(words)
     into(layout.buildDirectory.dir("compose-res"))
+    doLast {
+        val array = words.asFile.readText().substringAfter("<string-array name=\"replay_words\"")
+            .substringBefore("</string-array>").substringAfter(">")
+        val target = destinationDir.resolve("values/replay.xml")
+        target.parentFile.mkdirs()
+        target.writeText("""<resources><string-array name="replay_words">$array</string-array></resources>""")
+    }
 }
 
 compose.resources {

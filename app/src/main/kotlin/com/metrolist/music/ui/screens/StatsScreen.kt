@@ -531,7 +531,7 @@ fun StatsScreen(
                                             artist.songCount,
                                             artist.songCount,
                                         ),
-                                        makeTimeString(artist.timeListened?.toLong()),
+                                        makeTimeString(artist.timeListened),
                                     ),
                                 thumbnailUrl = artist.artist.thumbnailUrl,
                                 modifier =

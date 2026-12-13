@@ -1,6 +1,8 @@
 package app.pulse.desktop
 
 import com.metrolist.music.pulse.recap.Play
+import com.metrolist.music.pulse.recap.Replay
+import com.metrolist.music.pulse.recap.replay
 import com.metrolist.music.pulse.recap.RecapCalculator
 import com.metrolist.music.pulse.recap.RecapEntry
 import com.metrolist.music.pulse.recap.RecapNumbers
@@ -29,12 +31,15 @@ object Recaps {
         val songCount: Int,
         val artistCount: Int,
         val newSongs: Int,
+        val replay: Replay,
+        val discovery: String?,
     )
 
     fun build(history: List<History.Entry>, period: RecapPeriod, zone: ZoneId = ZoneId.systemDefault()): Recap {
-        val timed = history.map { it to it.at.toLocal(zone) }
+        val timed = history.filter { it.ms > 0 }.map { it to it.at.toLocal(zone) }
         val inPeriod = timed.filter { (_, time) -> time >= period.start && time < period.end }.map { it.first }
-        val numbers = RecapCalculator.numbers(timed.map { (e, time) -> Play(time, e.ms) }, period)
+        val plays = timed.map { (e, time) -> Play(time, e.ms, e.id) }
+        val numbers = RecapCalculator.numbers(plays, period)
 
         val songs = inPeriod.groupBy { it.id }.map { (id, plays) ->
             val last = plays.last()
@@ -52,22 +57,30 @@ object Recaps {
         }
         val artists = byArtist.entries.sortedByDescending { it.value }.map { (name, ms) -> Artist(name, artwork[name]?.first, ms) }
 
-        val firstHeard = history.groupBy { it.id }.mapValues { (_, plays) -> plays.minOf { it.at }.toLocal(zone) }
-        val newSongs = songs.count { song -> firstHeard[song.id]?.let { it >= period.start && it < period.end } == true }
-
-        return Recap(period, numbers, songs.take(TOP), artists.take(TOP), songs.size, byArtist.size, newSongs)
+        val firstHeard = timed.groupBy { it.first.id }.mapValues { (_, plays) -> plays.minOf { it.second } }
+        val from = period.start
+        val previous = period.previous().start
+        val discoveries = songs.filter { firstHeard.getValue(it.id) >= from }
+        val discovery = discoveries.firstOrNull()
+        val top = songs.take(TOP)
+        val replay = replay(
+            period, plays, numbers, top.map { it.id }, songs.size, discoveries.size,
+            plays.filter { it.time >= previous && it.time < from }.sumOf { it.ms },
+            discovery?.id, songs.firstOrNull { artists.firstOrNull()?.name in artistsOf(it.artist) }?.id,
+        )
+        return Recap(period, numbers, top, artists.take(TOP), songs.size, byArtist.size, discoveries.size, replay, discovery?.title)
     }
 
     /** Months and years with enough music for a recap, newest first, as the phone lists them. */
     fun list(history: List<History.Entry>, zone: ZoneId = ZoneId.systemDefault()): List<RecapEntry> {
-        val months = history.groupBy { RecapPeriod.monthOf(it.at.toLocal(zone)) }.map { (period, plays) -> RecapEntry(period, plays.sumOf { it.ms }) }
+        val months = history.filter { it.ms > 0 }.groupBy { RecapPeriod.monthOf(it.at.toLocal(zone)) }.map { (period, plays) -> RecapEntry(period, plays.sumOf { it.ms }) }
         return listRecaps(months)
     }
 
     /** The recap to offer on start: last month's (and last year's in January), once each. */
     fun toOffer(history: List<History.Entry>, lastOffered: String?, now: LocalDateTime = LocalDateTime.now(), zone: ZoneId = ZoneId.systemDefault()): RecapPeriod? =
         RecapCalculator.toOffer(now, lastOffered) { period ->
-            history.filter { it.at.toLocal(zone).let { t -> t >= period.start && t < period.end } }.sumOf { it.ms } / 60_000
+            history.filter { it.ms > 0 && it.at.toLocal(zone).let { t -> t >= period.start && t < period.end } }.sumOf { it.ms } / 60_000
         }
 
     internal fun artistsOf(joined: String): List<String> =

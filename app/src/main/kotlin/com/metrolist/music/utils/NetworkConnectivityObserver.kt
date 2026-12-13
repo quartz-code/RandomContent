@@ -53,7 +53,8 @@ class NetworkConnectivityObserver(context: Context) {
     }
 
     fun unregister() {
-        connectivityManager.unregisterNetworkCallback(networkCallback)
+        // Registration can fail or shutdown can run twice.
+        runCatching { connectivityManager.unregisterNetworkCallback(networkCallback) }
     }
     
     /**

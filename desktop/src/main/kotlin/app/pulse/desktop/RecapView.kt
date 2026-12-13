@@ -1,6 +1,9 @@
 package app.pulse.desktop
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
@@ -56,7 +59,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -65,12 +68,35 @@ import app.pulse.desktop.res.Res
 import app.pulse.desktop.res.close
 import app.pulse.desktop.res.download
 import coil3.compose.AsyncImage
+import com.metrolist.music.pulse.recap.Chapter as Page
+import com.metrolist.music.pulse.recap.ReplayBackdrop
+import com.metrolist.music.pulse.recap.ReplayControls
+import com.metrolist.music.pulse.recap.ReplayFeature
+import com.metrolist.music.pulse.recap.ReplayWords
+import com.metrolist.music.pulse.recap.styleFor
+import com.metrolist.music.pulse.recap.theme
+import app.pulse.desktop.res.pulse_play
+import app.pulse.desktop.res.pulse_pause
+import app.pulse.desktop.res.replay_words
+import org.jetbrains.compose.resources.stringArrayResource
+import com.metrolist.music.pulse.recap.ReplayTransport
 import com.metrolist.music.pulse.recap.PartOfDay
 import com.metrolist.music.pulse.recap.RecapEntry
 import com.metrolist.music.pulse.recap.RecapPeriod
 import com.metrolist.music.ui.player.PlayerTheme
+import com.metrolist.music.ui.player.ListeningStrip
+import com.metrolist.music.ui.player.ListeningChart
+import com.metrolist.music.ui.player.RecapPrint
+import com.metrolist.music.ui.player.RecordSleeves
 import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.painterResource
+
+@Composable
+private fun replayWords(): ReplayWords {
+    val lines = stringArrayResource(Res.array.replay_words)
+    val language = java.util.Locale.getDefault().language
+    return remember(language, lines) { ReplayWords(lines, language in setOf("ru", "uk", "be", "kk")) }
+}
 
 /** The list of recaps: years first, then their months, as on the phone. */
 @Composable
@@ -80,7 +106,7 @@ fun RecapsDialog(entries: List<RecapEntry>, onOpen: (RecapPeriod) -> Unit, onDis
         title = { Text(Strings.recaps) },
         text = {
             Column(Modifier.widthIn(min = 420.dp)) {
-                Text(if (entries.isEmpty()) Strings.recapsEmpty else Strings.recapsIntro, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f))
+                Text(if (entries.isEmpty()) Strings.recapsEmpty else replayWords()["ARCHIVE"].first, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f))
                 Spacer(Modifier.height(12.dp))
                 LazyColumn(Modifier.height(if (entries.isEmpty()) 0.dp else 360.dp)) {
                     items(entries, key = { it.period.key }) { entry ->
@@ -106,31 +132,20 @@ fun RecapsDialog(entries: List<RecapEntry>, onOpen: (RecapPeriod) -> Unit, onDis
     )
 }
 
-private enum class Page { INTRO, MINUTES, SONG, ARTIST, TIME, MONTHS, HABITS, CARD }
-
-private fun pages(recap: Recaps.Recap): List<Page> = buildList {
-    add(Page.INTRO)
-    add(Page.MINUTES)
-    if (recap.songs.isNotEmpty()) add(Page.SONG)
-    if (recap.artists.isNotEmpty()) add(Page.ARTIST)
-    add(Page.TIME)
-    if (recap.period.isYear) add(Page.MONTHS)
-    add(Page.HABITS)
-    add(Page.CARD)
-}
-
 /**
  * A recap as stories over the whole window, drawn in the player theme like the phone's. A click
  * on the right or → goes on, on the left or ← goes back, Esc closes.
  */
 @Composable
-fun RecapStories(recap: Recaps.Recap, theme: PlayerTheme, fonts: ThemeFonts, onClose: () -> Unit) {
-    val list = remember(recap) { pages(recap) }
+fun RecapStories(recap: Recaps.Recap, theme: PlayerTheme, fonts: ThemeFonts, sound: ReplayTransport? = null, onClose: () -> Unit) {
+    val list = remember(recap) { recap.replay.chapters(recap.artists.isNotEmpty(), false, recap.period.isYear) }
     var page by remember(recap) { mutableStateOf(0) }
     val focus = remember { FocusRequester() }
-    val artworkUrl = recap.songs.firstOrNull()?.thumbnail?.let(Track::largeThumbnail)
-    val artwork = rememberArtworkColor(artworkUrl)
-    val p = palette(theme, artwork)
+    val chapter = list[page]
+    val look = recap.replay.styleFor(chapter)
+    val pageTheme = look.theme(theme)
+    val p = palette(pageTheme, null)
+    val words = replayWords()
     LaunchedEffect(Unit) { focus.requestFocus() }
 
     Box(
@@ -147,18 +162,29 @@ fun RecapStories(recap: Recaps.Recap, theme: PlayerTheme, fonts: ThemeFonts, onC
                 }
             },
     ) {
-        ThemeBackground(theme, artwork, artworkUrl)
+        ReplayBackdrop(look, chapter)
         BoxWithConstraints(Modifier.fillMaxSize().pointerInput(list.size) {
             detectTapGestures { offset -> if (offset.x > size.width / 3) { if (page < list.lastIndex) page++ } else if (page > 0) page-- }
         }, contentAlignment = Alignment.TopCenter) {
             Column(Modifier.width(minOf(maxWidth, 520.dp)).fillMaxHeight().padding(horizontal = 24.dp, vertical = 20.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
                     list.indices.forEach { i ->
-                        Box(Modifier.weight(1f).height(3.dp).clip(CircleShape).background(p.content.copy(alpha = if (i <= page) 0.9f else 0.25f)))
+                        Box(Modifier.weight(1f).height(3.dp).clip(CircleShape).background(if (i <= page) p.accent else p.content.copy(alpha = .24f)))
                     }
                 }
-                Spacer(Modifier.height(24.dp))
-                Column(Modifier.weight(1f).fillMaxWidth()) { PageContent(list[page], recap, theme, fonts, p) }
+                ReplayControls(
+                    sound, chapter, recap.replay, recap.songs.map { it.id to it.title }, words, p.content,
+                    painterResource(Res.drawable.pulse_play), painterResource(Res.drawable.pulse_pause),
+                ) { if (page < list.lastIndex) page++ }
+                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                    androidx.compose.runtime.key(page) {
+                        val layout = if (list[page] == Page.CARD) Modifier.fillMaxSize()
+                        else Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight)
+                        Column(layout, verticalArrangement = Arrangement.Center) {
+                            PageContent(chapter, recap, pageTheme, fonts, p, words, sound)
+                        }
+                    }
+                }
             }
         }
         IconButton(onClick = onClose, modifier = Modifier.align(Alignment.TopEnd).padding(12.dp)) {
@@ -168,19 +194,48 @@ fun RecapStories(recap: Recaps.Recap, theme: PlayerTheme, fonts: ThemeFonts, onC
 }
 
 @Composable
-private fun ColumnScope.PageContent(page: Page, recap: Recaps.Recap, theme: PlayerTheme, fonts: ThemeFonts, p: Palette) {
+private fun ColumnScope.PageContent(page: Page, recap: Recaps.Recap, theme: PlayerTheme, fonts: ThemeFonts, p: Palette, words: ReplayWords, sound: ReplayTransport?) {
     val n = recap.numbers
     val year = recap.period.isYear
     when (page) {
+        Page.ALBUM -> Unit
+        Page.PORTRAIT, Page.DETAIL, Page.CHANGE, Page.DISCOVERY ->
+            ReplayFeature(page, recap.replay, words, recap.songs.firstOrNull()?.title, recap.discovery, n.busiestDay?.let(Strings::dayText), year)
+        Page.MIX -> {
+            val current = (sound?.rank ?: Int.MAX_VALUE).coerceAtMost(recap.songs.lastIndex)
+            Kicker(words["MIX"].first, p)
+            Spacer(Modifier.height(12.dp))
+            androidx.compose.animation.Crossfade(current, label = "rank") { rank ->
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Artwork(recap.songs[rank].thumbnail, theme, Modifier.fillMaxWidth(.56f))
+                    Text("#${rank + 1}", color = p.accent, fontWeight = FontWeight.Black, fontSize = 56.sp,
+                        modifier = Modifier.align(Alignment.BottomStart).background(theme.baseBackground).padding(6.dp))
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            recap.songs.indices.reversed().forEach { i ->
+                val song = recap.songs[i]
+                val row = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                    .background(if (current == i) p.panel else Color.Transparent)
+                    .clickable(enabled = sound != null, onClickLabel = words["MIX"].second) {
+                        sound?.rank = i
+                        sound?.play()
+                    }.padding(horizontal = 10.dp)
+                Box(row) { Ranked(i + 1, song.title, song.artist, song.thumbnail, p, round = false) }
+            }
+        }
         Page.INTRO -> {
             Kicker(Strings.recaps, p)
             Big(Strings.periodTitle(recap.period.year, recap.period.month), theme, fonts, p, 52.sp)
             Spacer(Modifier.height(10.dp))
-            Body(if (year) Strings.recapIntroYear else Strings.recapIntroMonth, p)
+            Body(recap.artists.take(3).joinToString("  ·  ") { it.name }.ifBlank { Strings.hoursMinutes(n.totalMs) }, p, accent = true)
             Spacer(Modifier.weight(1f))
-            CoverGrid(recap, theme, Modifier.fillMaxWidth(0.8f).align(Alignment.CenterHorizontally))
+            RecordSleeves(
+                recap.songs.mapNotNull { it.thumbnail }, p.accent,
+                Modifier.fillMaxWidth(1f).align(Alignment.CenterHorizontally),
+            ) { url, modifier -> Artwork(url, theme, modifier) }
             Spacer(Modifier.weight(1f))
-            Body(Strings.recapHint, p, size = 13.sp)
+            Body(words["ARCHIVE"].second, p, size = 13.sp)
         }
         Page.MINUTES -> {
             Spacer(Modifier.weight(1f))
@@ -189,7 +244,10 @@ private fun ColumnScope.PageContent(page: Page, recap: Recaps.Recap, theme: Play
             Body(Strings.recapMinutesWord(n.minutes), p, size = 22.sp)
             Spacer(Modifier.height(8.dp))
             Body(Strings.hoursMinutes(n.totalMs), p)
-            Spacer(Modifier.height(28.dp))
+            ListeningStrip(
+                if (recap.period.isYear) recap.numbers.byMonth else recap.numbers.byDay,
+                p.accent, p.content, Modifier.fillMaxWidth().padding(vertical = 18.dp).height(64.dp),
+            )
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(p.panel).padding(horizontal = 16.dp, vertical = 8.dp)) {
                 Stat("${n.plays}", Strings.playsWord(n.plays), theme, fonts, p)
                 Stat("${recap.songCount}", Strings.songsWord(recap.songCount), theme, fonts, p)
@@ -208,7 +266,6 @@ private fun ColumnScope.PageContent(page: Page, recap: Recaps.Recap, theme: Play
             Spacer(Modifier.height(6.dp))
             Body("${Strings.timesCount(song.plays)} · ${Strings.minutesOf(song.ms)}", p, accent = true)
             Spacer(Modifier.height(18.dp))
-            recap.songs.drop(1).forEachIndexed { i, s -> Ranked(i + 2, s.title, s.artist, s.thumbnail, p, round = false) }
         }
         Page.ARTIST -> {
             val artist = recap.artists.first()
@@ -231,7 +288,7 @@ private fun ColumnScope.PageContent(page: Page, recap: Recaps.Recap, theme: Play
             Big(Strings.partNames[favourite.ordinal], theme, fonts, p, 56.sp, accent = true)
             Body(Strings.partLines[favourite.ordinal], p)
             Spacer(Modifier.height(28.dp))
-            Bars(n.byPartOfDay, Strings.partNames, p, 170.dp)
+            ListeningChart(n.byPartOfDay, Strings.partNames, p.accent, p.content) { Strings.hoursMinutes(it) }
             n.busiestDay?.let { day ->
                 Spacer(Modifier.height(24.dp))
                 Body(Strings.busiestDay(day, n.busiestDayMs), p)
@@ -243,7 +300,7 @@ private fun ColumnScope.PageContent(page: Page, recap: Recaps.Recap, theme: Play
             Kicker(Strings.recapMonthsKicker, p)
             n.busiestMonth?.let { Big(Strings.monthName(it), theme, fonts, p, 52.sp, accent = true) }
             Spacer(Modifier.height(28.dp))
-            Bars(n.byMonth, (1..12).map { Strings.monthName(it).take(1) }, p, 200.dp)
+            ListeningChart(n.byMonth, (1..12).map { Strings.monthName(it) }, p.accent, p.content) { Strings.hoursMinutes(it) }
             Spacer(Modifier.weight(1f))
         }
         Page.HABITS -> {
@@ -314,12 +371,19 @@ fun RecapCard(recap: Recaps.Recap, theme: PlayerTheme, fonts: ThemeFonts) {
     val p = palette(theme, artwork)
     Box(Modifier.fillMaxSize().clip(RoundedCornerShape(24.dp)).background(theme.baseBackground)) {
         ThemeBackground(theme, artwork, artworkUrl)
+        RecapPrint(recap.period.isYear, p.accent)
         Column(Modifier.fillMaxSize().padding(22.dp)) {
-            Text(Strings.recapCardBrand.uppercase(), color = p.muted, fontSize = 11.sp, letterSpacing = 2.sp)
+            Text(Strings.recapCardBrand.uppercase() + "  /  " + replayWords()[recap.replay.portrait.habit.name].first.uppercase(), color = p.muted, fontSize = 11.sp, letterSpacing = 2.sp)
             Text(Strings.periodTitle(recap.period.year, recap.period.month), style = theme.headline(30.sp, fonts.oswald, fonts.mono), color = p.content)
             Spacer(Modifier.height(12.dp))
-            CoverGrid(recap, theme, Modifier.fillMaxWidth(0.62f).align(Alignment.CenterHorizontally))
-            Spacer(Modifier.height(14.dp))
+            RecordSleeves(
+                recap.songs.mapNotNull { it.thumbnail }, p.accent,
+                Modifier.fillMaxWidth(0.76f).align(Alignment.CenterHorizontally),
+            ) { url, modifier -> Artwork(url, theme, modifier) }
+            ListeningStrip(
+                if (recap.period.isYear) recap.numbers.byMonth else recap.numbers.byDay,
+                p.accent, p.content, Modifier.fillMaxWidth().height(40.dp),
+            )
             Row(verticalAlignment = Alignment.Bottom) {
                 Text("%,d".format(recap.numbers.minutes).replace(',', ' '), style = theme.headline(40.sp, fonts.oswald, fonts.mono), color = p.accent)
                 Spacer(Modifier.width(8.dp))
@@ -350,20 +414,6 @@ val CARD_WIDTH = 540.dp
 val CARD_HEIGHT = 675.dp
 
 @Composable
-private fun CoverGrid(recap: Recaps.Recap, theme: PlayerTheme, modifier: Modifier) {
-    val covers = recap.songs.mapNotNull { it.thumbnail }.take(4)
-    if (covers.isEmpty()) return
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        covers.chunked(2).forEach { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                row.forEach { Artwork(it, theme, Modifier.weight(1f)) }
-                if (row.size == 1 && covers.size > 1) Spacer(Modifier.weight(1f))
-            }
-        }
-    }
-}
-
-@Composable
 private fun Artwork(url: String?, theme: PlayerTheme, modifier: Modifier) {
     AsyncImage(
         url?.let(Track::largeThumbnail), null, contentScale = ContentScale.Crop,
@@ -389,21 +439,6 @@ private fun Stat(value: String, label: String, theme: PlayerTheme, fonts: ThemeF
     Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.padding(vertical = 6.dp)) {
         Text(value, style = theme.headline(28.sp, fonts.oswald, fonts.mono), color = p.accent, modifier = Modifier.width(72.dp))
         Text(label, color = p.content, fontSize = 16.sp, modifier = Modifier.padding(bottom = 4.dp))
-    }
-}
-
-@Composable
-private fun Bars(values: List<Long>, labels: List<String>, p: Palette, height: Dp) {
-    val top = values.maxOrNull()?.takeIf { it > 0 } ?: 1L
-    Row(Modifier.fillMaxWidth().height(height), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Bottom) {
-        values.forEachIndexed { i, v ->
-            Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.Bottom, horizontalAlignment = Alignment.CenterHorizontally) {
-                val fraction = (v.toFloat() / top).coerceAtLeast(0.03f)
-                if (fraction < 1f) Spacer(Modifier.weight(1f - fraction))
-                Box(Modifier.fillMaxWidth().weight(fraction, fill = true).clip(RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp)).background(if (v == top) p.accent else p.accent.copy(alpha = 0.35f)))
-                Text(labels.getOrElse(i) { "" }, color = p.muted, fontSize = 11.sp, maxLines = 1, modifier = Modifier.padding(top = 4.dp))
-            }
-        }
     }
 }
 

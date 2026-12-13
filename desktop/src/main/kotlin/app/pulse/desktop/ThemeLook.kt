@@ -144,15 +144,15 @@ fun ThemeMotion(theme: PlayerTheme, accent: Color, artwork: Color?, levels: Audi
     var tick by remember { mutableFloatStateOf(0f) }
     val shown = remember { FloatArray(AudioLevels.BANDS) }
     val fresh = remember { FloatArray(AudioLevels.BANDS) }
-    LaunchedEffect(playing) {
+    LaunchedEffect(playing, theme.motion) {
         var last = 0L
-        while (true) {
+        while (playing || (theme.usesVisualizer && shown.any { it > .001f })) {
             withFrameNanos { now ->
                 if (last != 0L && playing) time += (now - last) / 1e9f
                 last = now
-                levels.read(fresh)
+                if (playing && theme.usesVisualizer) levels.read(fresh)
                 for (i in shown.indices) {
-                    val goal = if (playing) fresh[i] else 0f
+                    val goal = if (playing && theme.usesVisualizer) fresh[i] else 0f
                     shown[i] += (goal - shown[i]) * if (goal > shown[i]) 0.45f else 0.12f
                 }
                 tick = now.toFloat()

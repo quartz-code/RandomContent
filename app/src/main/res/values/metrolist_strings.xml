@@ -1519,4 +1519,36 @@
         <item>Check for updates in Pulse and choose whether to include preview builds.</item>
         <item>On Windows and Linux, Pulse offers updates when the installer is ready.</item>
     </string-array>
+    <string-array name="replay_words" translatable="false">
+        <item>NIGHT|Night shift|Listening time after 11 pm and before 5 am|Ночная смена|Доля музыки с 23 до 5 утра</item>
+        <item>EARLY|First light|Listening time between 5 and 11 am|Первые лучи|Доля музыки с 5 до 11 утра</item>
+        <item>EVENING|After hours|Listening time between 5 and 11 pm|После заката|Доля музыки с 17 до 23 часов</item>
+        <item>DAYLIGHT|Daylight|Listening time between 11 am and 5 pm|Дневной эфир|Доля музыки с 11 до 17 часов</item>
+        <item>WEEKEND|Weekend sessions|Share of listening time on weekends|Свободные выходные|Доля музыки в субботу и воскресенье</item>
+        <item>WEEKDAY|Weekday rhythm|Share of listening time from Monday to Friday|Ритм будней|Доля музыки с понедельника по пятницу</item>
+        <item>DISCOVERY|Open horizons|Share of tracks heard for the first time|Новые горизонты|Доля треков, впервые появившихся в истории</item>
+        <item>FAMILIAR|Home territory|Share of tracks already in your history|Знакомый маршрут|Доля треков, которые уже звучали раньше</item>
+        <item>REPEAT|On repeat|One song took this much of your listening time|На повторе|Столько времени досталось одной песне</item>
+        <item>VARIETY|Wide selection|Different tracks in your rotation|Широкий выбор|Столько разных треков прозвучало за этот период</item>
+        <item>DAILY|Daily ritual|Days with music|Ежедневный ритуал|Дней с музыкой</item>
+        <item>STREAK|Steady rhythm|Consecutive days with music|В своём ритме|Дней с музыкой подряд</item>
+        <item>RESIDENCY|A constant|Days when your top track played|Постоянная величина|Дней, когда звучал главный трек</item>
+        <item>BALANCE|Around the clock|Listening across all four time slots. Share of the busiest one|Круглые сутки|Музыка звучала и утром, и днём, и вечером, и ночью. Доля самого активного времени</item>
+        <item>SNAPSHOT|Your rhythm|Days when you played music|Твой ритм|Дней, когда звучала музыка</item>
+        <item>DAY|One special day|Share of all listening time on your busiest day|Особенный день|Доля всего времени прослушивания за один день</item>
+        <item>SHARE|One track|Share of listening time for your top song|Одна песня|Такая доля времени пришлась на главный трек</item>
+        <item>RETURNS|Back again|Days when this song appeared in your history|Возвращения|Дней, когда звучала эта песня</item>
+        <item>SEASONS|All year long|This song played in every quarter|Весь год рядом|Эта песня звучала в каждом квартале</item>
+        <item>WEEK|Seven days|Most plays of this track in one calendar week|Рекорд недели|Больше всего прослушиваний этого трека за одну календарную неделю</item>
+        <item>RANGE|Your collection|Different tracks per active day on average|Размах|В среднем разных песен за день с музыкой</item>
+        <item>GROWTH|More music|Change in listening time since the previous period|Больше музыки|Так выросло время прослушивания по сравнению с прошлым периодом</item>
+        <item>DECLINE|A quieter pace|Change in listening time since the previous period|Тише обычного|На столько сократилось время прослушивания по сравнению с прошлым периодом</item>
+        <item>ARCHIVE|Every month and year with at least half an hour of music gets a story. Tap play to hear your tracks.|Use the arrow keys or click to move between pages|Музыкальные истории за месяцы и годы, когда набралось хотя бы полчаса музыки. Нажми на воспроизведение, чтобы услышать свои треки.|Листай кликом или стрелками на клавиатуре</item>
+        <item>PROFILE|Listening portrait|Your listening habits|Музыкальный портрет|Твои привычки</item>
+        <item>FIND|Discovery of the year|The most played of your new tracks by listening time|Открытие года|Лидер по времени среди треков, впервые прозвучавших в этом году</item>
+        <item>MIX|Your countdown|Play a track|Обратный отсчёт|Включить фрагмент</item>
+        <item>CONTROL|Play stories|Pause stories|Смотреть с музыкой|Приостановить</item>
+        <item>STATUS|Sound unavailable|Retry|Звук недоступен|Повторить</item>
+        <item>COMPARE|Previous month|Previous year|Прошлый месяц|Прошлый год</item>
+    </string-array>
 </resources>

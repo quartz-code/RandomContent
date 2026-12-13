@@ -20,7 +20,12 @@ object Decoder {
         sampleRate = SAMPLE_RATE
         audioChannels = CHANNELS
         sampleFormat = avutil.AV_SAMPLE_FMT_S16
-        start()
+        try {
+            start()
+        } catch (failure: Throwable) {
+            runCatching { release() }
+            throw failure
+        }
     }
 
     /** For the probe: decodes up to [limit] seconds and says how much came out. */

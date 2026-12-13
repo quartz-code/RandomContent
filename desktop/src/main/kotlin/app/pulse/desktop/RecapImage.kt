@@ -37,12 +37,13 @@ object RecapImage {
         }
         try {
             // Covers come in through Coil a moment later (usually from its memory cache): draw a few frames.
-            var image = scene.render(0)
-            for (frame in 1..25) {
+            for (frame in 0 until 25) {
+                scene.render(frame * 100_000_000L).close()
                 delay(100)
-                image = scene.render(frame * 100_000_000L)
             }
-            return requireNotNull(image.encodeToData(EncodedImageFormat.PNG)).bytes
+            scene.render(2_500_000_000L).use { image ->
+                return requireNotNull(image.encodeToData(EncodedImageFormat.PNG)).use { it.bytes }
+            }
         } finally {
             scene.close()
         }

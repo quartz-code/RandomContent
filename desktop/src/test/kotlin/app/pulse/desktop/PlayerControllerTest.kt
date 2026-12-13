@@ -54,6 +54,28 @@ class PlayerControllerTest {
         assertEquals(null, c.stream.value)
     }
 
+    @Test
+    fun closeCancelsAnEndlessQueueEvenIfTheServerRepliesLate() = withController { c ->
+        val started = java.util.concurrent.CountDownLatch(1)
+        val reply = java.util.concurrent.CountDownLatch(1)
+        val done = java.util.concurrent.CountDownLatch(1)
+        c.playQueue(songs.take(1), 0, PlayerController.Stream {
+            started.countDown()
+            reply.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            done.countDown()
+            listOf(pick)
+        })
+        check(started.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        c.close()
+        reply.countDown()
+        check(done.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        c.playQueue(songs, 3)
+        assertEquals(null, c.stream.value)
+        assertEquals(null, c.state.value.loading)
+        assertEquals(songs.take(1), c.state.value.queue)
+        assertEquals(false, c.state.value.isPlaying)
+    }
+
     private fun waitFor(condition: () -> Boolean) {
         val until = System.currentTimeMillis() + 5_000
         while (!condition()) {

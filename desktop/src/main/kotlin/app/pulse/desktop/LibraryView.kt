@@ -79,7 +79,7 @@ fun LibraryTab(library: LibraryModel, songs: Songs, state: PlayerState, onSignIn
     }
     val current = open
     if (current != null) {
-        val tracks by produceState<List<Track>?>(null, current.id) {
+        val tracks by produceState<List<Track>?>(null, current.id, if (current.id == LIKED_ID) liked else null) {
             value = if (current.id == LIKED_ID) liked else library.playlistTracks(current.id) ?: emptyList()
         }
         Column {
