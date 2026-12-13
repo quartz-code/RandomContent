@@ -50,16 +50,28 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      # izzy flavor: no Google Cast and no updater that would offer the official Metrolist.
       - name: Build release APK
-        run: ./gradlew :app:assembleIzzyRelease --no-daemon --console=plain
+        run: |
+          set -euo pipefail
+          : "${PULSE_KEYSTORE_BASE64:?Missing release keystore}" "${PULSE_KEY_ALIAS:?}" "${PULSE_KEY_PASSWORD:?}" "${PULSE_STORE_PASSWORD:?}"
+          umask 077
+          export PULSE_KEYSTORE_PATH="$RUNNER_TEMP/pulse.keystore"
+          trap 'rm -f "$PULSE_KEYSTORE_PATH"' EXIT
+          printf '%s' "$PULSE_KEYSTORE_BASE64" | base64 --decode > "$PULSE_KEYSTORE_PATH"
+          unset PULSE_KEYSTORE_BASE64
+          ./gradlew :app:assembleIzzyRelease --no-daemon --no-configuration-cache --console=plain
         env:
+          PULSE_KEYSTORE_BASE64: ${{ secrets.PULSE_KEYSTORE_BASE64 }}
+          PULSE_STORE_PASSWORD: ${{ secrets.PULSE_STORE_PASSWORD }}
+          PULSE_KEY_ALIAS: ${{ secrets.PULSE_KEY_ALIAS }}
+          PULSE_KEY_PASSWORD: ${{ secrets.PULSE_KEY_PASSWORD }}
           METROLIST_BUILD_COMMIT: ${{ github.sha }}
 
       - name: Collect APK
         run: |
           mkdir dist
-          cp "$(ls app/build/outputs/apk/izzy/release/*.apk | head -n1)" dist/Pulse.apk
+          cp app/build/outputs/apk/izzy/release/*.apk dist/Pulse.apk
+          "$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)/apksigner" verify dist/Pulse.apk
 
       - uses: actions/upload-artifact@v4
         with:

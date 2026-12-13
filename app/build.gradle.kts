@@ -103,18 +103,11 @@ android {
             keyAlias = debugKeyAlias
             keyPassword = debugKeyPassword
         }
-        // Pulse: one fixed key in the repo so every new APK installs over the previous one.
         create("pulse") {
-            storeFile = rootProject.file("keystore/pulse.keystore")
-            storePassword = "pulse-personal"
-            keyAlias = "pulse"
-            keyPassword = "pulse-personal"
-        }
-        create("release") {
-            storeFile = file("keystore/release.keystore")
-            storePassword = System.getenv("STORE_PASSWORD")
-            keyAlias = System.getenv("KEY_ALIAS")
-            keyPassword = System.getenv("KEY_PASSWORD")
+            storeFile = System.getenv("PULSE_KEYSTORE_PATH")?.let { rootProject.file(it) }
+            storePassword = System.getenv("PULSE_STORE_PASSWORD")
+            keyAlias = System.getenv("PULSE_KEY_ALIAS")
+            keyPassword = System.getenv("PULSE_KEY_PASSWORD")
         }
         getByName("debug") {
             keyAlias = "androiddebugkey"
