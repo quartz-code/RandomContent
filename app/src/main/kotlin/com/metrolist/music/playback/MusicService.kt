@@ -347,6 +347,7 @@ class MusicService :
 
     private lateinit var audioQuality: com.metrolist.music.constants.AudioQuality
 
+    private val queueRequests = QueueRequests()
     private var currentQueue: Queue = EmptyQueue
     var queueTitle: String? = null
 
@@ -1219,7 +1220,7 @@ class MusicService :
                                 } else {
                                     plainQueue
                                 }
-                            if (isActive) {
+                            if (isActive && queueRequests.generation == 0L) {
                                 playQueue(
                                     queue = restoredQueue,
                                     playWhenReady = false,
@@ -1274,7 +1275,7 @@ class MusicService :
                         // player.shuffleModeEnabled = playerState.shuffleModeEnabled
                         playerVolume.value = playerState.volume
 
-                        if (playerState.currentMediaItemIndex < player.mediaItemCount) {
+                        if (queueRequests.isRestored && playerState.currentMediaItemIndex < player.mediaItemCount) {
                             player.seekTo(playerState.currentMediaItemIndex, playerState.currentPosition)
                         }
                     }
@@ -1788,11 +1789,13 @@ class MusicService :
         restoringQueue: Boolean = false,
     ) {
         if (taskCleared) return
+        queueRequests.replace(restoringQueue)
+        val generation = queueRequests.generation
         if (!playerInitialized.value) {
             Timber.tag(TAG).w("playQueue called before player initialization, queuing request")
-            scope.launch {
+            queueRequests.initial = scope.launch {
                 playerInitialized.first { it }
-                playQueue(queue, playWhenReady)
+                if (generation == queueRequests.generation) playQueue(queue, playWhenReady, restoringQueue)
             }
             return
         }
@@ -1811,7 +1814,7 @@ class MusicService :
             player.prepare()
             player.playWhenReady = playWhenReady
         }
-        scope.launch(SilentHandler) {
+        queueRequests.initial = scope.launch(SilentHandler) {
             val initialStatus =
                 withContext(Dispatchers.IO) {
                     queue
@@ -1819,6 +1822,7 @@ class MusicService :
                         .filterExplicit(dataStore.get(HideExplicitKey, false))
                         .filterVideoSongs(dataStore.get(HideVideoSongsKey, false))
                 }
+            if (taskCleared || generation != queueRequests.generation) return@launch
             if (queue.preloadItem != null && player.playbackState == STATE_IDLE) return@launch
             if (initialStatus.title != null) {
                 queueTitle = initialStatus.title
@@ -1861,6 +1865,7 @@ class MusicService :
     }
 
     fun adoptQueue(queue: Queue, title: String? = null, initialQueueSize: Int = 0) {
+        queueRequests.replace()
         currentQueue = queue
         queueTitle = title
         originalQueueSize = initialQueueSize
@@ -1876,6 +1881,9 @@ class MusicService :
 
         val currentIndex = player.currentMediaItemIndex
         val currentMediaId = currentMediaMetadata.id
+        val generation = queueRequests.generation
+        fun stillCurrent() = !taskCleared && generation == queueRequests.generation &&
+            player.currentMediaItemIndex == currentIndex && player.currentMediaItem?.mediaId == currentMediaId
 
         scope.launch(SilentHandler) {
             // Use simple videoId to let YouTube personalize recommendations
@@ -1896,6 +1904,7 @@ class MusicService :
                             .filterVideoSongs(dataStore.get(HideVideoSongsKey, false))
                     }
 
+                if (!stillCurrent()) return@launch
                 if (initialStatus.title != null) {
                     queueTitle = initialStatus.title
                 }
@@ -1919,8 +1928,10 @@ class MusicService :
                     }
                 }
 
+                queueRequests.replace()
                 currentQueue = radioQueue
             } catch (e: Exception) {
+                if (e is CancellationException || !stillCurrent()) return@launch
                 try {
                     val nextResult =
                         withContext(Dispatchers.IO) {
@@ -1931,6 +1942,7 @@ class MusicService :
                             withContext(Dispatchers.IO) {
                                 YouTube.related(relatedEndpoint).getOrNull()
                             }
+                        if (!stillCurrent()) return@launch
                         relatedPage?.songs?.let { songs ->
                             val radioItems =
                                 songs
@@ -2605,17 +2617,21 @@ class MusicService :
         if ((cachedAutoLoadMore || currentQueue is PulseQueue) &&
             reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT &&
             player.mediaItemCount - player.currentMediaItemIndex <= 5 &&
+            queueRequests.page?.isActive != true &&
             currentQueue.hasNextPage() &&
             !(cachedDisableLoadMoreWhenRepeatAll && player.repeatMode == REPEAT_MODE_ALL)
         ) {
-            scope.launch(SilentHandler) {
+            val source = currentQueue
+            val generation = queueRequests.generation
+            queueRequests.page = scope.launch(SilentHandler) {
                 val mediaItems =
                     withContext(Dispatchers.IO) {
-                        currentQueue
+                        source
                             .nextPage()
                             .filterExplicit(cachedHideExplicit)
                             .filterVideoSongs(cachedHideVideoSongs)
                     }
+                if (taskCleared || generation != queueRequests.generation) return@launch
                 if (player.playbackState != STATE_IDLE && mediaItems.isNotEmpty()) {
                     player.addMediaItems(mediaItems)
                     if (player.shuffleModeEnabled) {
@@ -4373,6 +4389,7 @@ class MusicService :
     fun stopOnTaskClear() {
         if (taskCleared) return
         taskCleared = true
+        queueRequests.replace()
         crossfadeJob?.cancel()
         crossfadeJob = null
         crossfadeMessage?.cancel()
