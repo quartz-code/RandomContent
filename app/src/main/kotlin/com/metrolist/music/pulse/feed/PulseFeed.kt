@@ -135,8 +135,8 @@ object PulseMixer {
     }
 
     /** Whether [song] may play at all under [settings]; independent of what was picked before. */
-    fun acceptable(song: SongItem, settings: PulseSettings, known: Set<String>, memory: PulseMemory, banned: Set<String> = memory.bannedArtists): Boolean {
-        if (song.id in memory.dislikedSongs || songKey(song) in memory.dislikedKeys) return false
+    fun acceptable(song: SongItem, settings: PulseSettings, known: Set<String>, memory: PulseMemory, banned: Set<String> = memory.bannedArtists, key: String = songKey(song)): Boolean {
+        if (song.id in memory.dislikedSongs || key in memory.dislikedKeys) return false
         if (song.artists.any { artistKey(it.name) in banned }) return false
         if (settings.character == PulseSettings.Character.UNFAMILIAR && song.id in known) return false
         val text = song.title + " " + song.artists.joinToString(" ") { it.name }
@@ -159,8 +159,13 @@ object PulseMixer {
     ): List<SongItem> {
         val banned = memory.bannedArtists
         // [played] holds ids and [songKey]s alike.
-        val fresh = candidates.distinctBy { it.id }.distinctBy(::songKey)
-            .filter { it.id !in played && songKey(it) !in played && acceptable(it, settings, known, memory, banned) }
+        val ids = HashSet<String>()
+        val keys = HashSet<String>()
+        val fresh = candidates.filter { song ->
+            if (song.id in played || !ids.add(song.id)) return@filter false
+            val key = songKey(song)
+            key !in played && acceptable(song, settings, known, memory, banned, key) && keys.add(key)
+        }
         // Proper songs before videos and uploads, which radios mix in; each kept in the sources' order.
         val ordered = lightlyShuffled(fresh, random).sortedBy { if (it.isVideoSong) 1 else 0 }
         val knownEvery = when (settings.character) {
@@ -304,7 +309,7 @@ class PulseFeed(
             // Dropping lately played songs too makes room for fresh ones from the next fetch.
             pool.removeAll { song ->
                 val key = PulseMixer.songKey(song)
-                song.id in emitted || key in emittedKeys || key in lately || !PulseMixer.acceptable(song, settings, known, memory)
+                song.id in emitted || key in emittedKeys || key in lately || !PulseMixer.acceptable(song, settings, known, memory, key = key)
             }
             out += picked
         }
@@ -348,6 +353,8 @@ class PulseFeed(
 
     /** "Not for me": never this song again, and an artist turned down twice stops coming. */
     suspend fun disliked(song: SongItem) {
+        // A restored queue can receive feedback before it has requested its first page.
+        if (!started) memory = memoryStore.load()
         memory = memory.dislike(song)
         memoryStore.save(memory)
         seeds.remove(song.id)

@@ -251,4 +251,24 @@ class PulseFeedTest {
         feed.disliked(SongItem(id = "y", title = "Third", artists = bad.artists, thumbnail = ""))
         assertFalse(feed.accepts(sameArtist))
     }
+
+    @Test
+    fun feedbackBeforeFirstPageKeepsEarlierDislikes() = runBlocking {
+        val history = FakeMemory().apply { saved = PulseMemory().dislike(song("old")) }
+        val feed = PulseFeed(FakeSource(), FakeLibrary(emptyList()), history, PulseSettings())
+        feed.alreadyPlayed(listOf("new"))
+        feed.disliked(song("new"))
+        assertTrue(history.saved.dislikedSongs.containsAll(listOf("old", "new")))
+    }
+
+    @Test
+    fun aFilteredUploadDoesNotHideAnEligibleRecording() {
+        val known = song("known", "Artist", "Track")
+        val fresh = known.copy(id = "fresh")
+        val picks = PulseMixer.pick(
+            listOf(known, fresh), PulseSettings(character = PulseSettings.Character.UNFAMILIAR),
+            setOf(known.id), emptySet(), none, emptyList(), 1,
+        )
+        assertEquals(listOf(fresh), picks)
+    }
 }
