@@ -53,7 +53,7 @@ object PulseUpdater {
     private var download: Job? = null
 
     /** Looks for a newer build; null when there is none or GitHub could not be reached. */
-    suspend fun check(testBuilds: Boolean): PulseReleases.Update? = withContext(Dispatchers.IO) {
+    suspend fun checkForUpdate(testBuilds: Boolean): PulseReleases.Update? = withContext(Dispatchers.IO) {
         checks.withLock {
             if (download?.isActive == true) return@withContext (state.value as? State.Downloading)?.update
             _state.value = State.Checking

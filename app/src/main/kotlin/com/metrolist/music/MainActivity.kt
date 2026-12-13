@@ -516,7 +516,7 @@ class MainActivity : FragmentActivity() {
             val preferences = dataStore.data.first()
             if (preferences[PulseUpdateCheckKey] == false) return@LaunchedEffect
             PulseUpdater.offeredThisRun = true
-            pulseUpdate = PulseUpdater.check(preferences[PulseTestBuildsKey] ?: false)
+            pulseUpdate = PulseUpdater.checkForUpdate(preferences[PulseTestBuildsKey] ?: false)
         }
 
         if (BuildConfig.UPDATER_AVAILABLE) {
