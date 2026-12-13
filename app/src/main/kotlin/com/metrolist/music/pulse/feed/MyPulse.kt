@@ -4,7 +4,7 @@ import android.content.Context
 import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.Artist
 import com.metrolist.innertube.models.SongItem
-import com.metrolist.music.constants.PulseFeedMemoryKey
+import com.metrolist.music.pulse.AccountLibrary
 import com.metrolist.music.constants.PulseFeedSettingsKey
 import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.models.MediaMetadata
@@ -80,7 +80,7 @@ class MyPulse @Inject constructor(
         val previous = last
         val resumable = previous != null && previous.settings == current.picking() &&
             System.currentTimeMillis() - lastStoppedAt < RESUME_WITHIN_MS
-        val feed = if (resumable) previous else PulseFeed(YouTubePulseSource(), DatabaseLibrary(), DataStoreMemory(), current)
+        val feed = if (resumable) previous else PulseFeed(YouTubePulseSource(), DatabaseLibrary(), accountMemory(), current)
         last = feed
         return feed.also { pending = it }
     }
@@ -107,7 +107,7 @@ class MyPulse @Inject constructor(
      */
     suspend fun restored(songIds: List<String>): PulseFeed {
         val current = storedSettings().at(LocalTime.now().hour)
-        return PulseFeed(YouTubePulseSource(), DatabaseLibrary(), DataStoreMemory(), current).also { it.alreadyPlayed(songIds) }
+        return PulseFeed(YouTubePulseSource(), DatabaseLibrary(), accountMemory(), current).also { it.alreadyPlayed(songIds) }
     }
 
     /** The restored pulse is in the player again: it is the one playing, unless a start came first. */
@@ -158,7 +158,7 @@ class MyPulse @Inject constructor(
         val item = SongItem(id = song.id, title = song.title, artists = song.artists.map { Artist(it.name, it.id) }, thumbnail = song.thumbnailUrl.orEmpty())
         val feed = _feed.value ?: last
         withContext(Dispatchers.IO) {
-            if (feed != null) lock.withLock { feed.disliked(item) } else DataStoreMemory().let { it.save(it.load().dislike(item)) }
+            if (feed != null) lock.withLock { feed.disliked(item) } else accountMemory().let { it.save(it.load().dislike(item)) }
             YouTube.dislikeVideo(song.id)
         }
     }
@@ -184,11 +184,16 @@ class MyPulse @Inject constructor(
         }
     }
 
-    private inner class DataStoreMemory : PulseFeed.MemoryStore {
-        override suspend fun load(): PulseMemory = PulseMemory.fromJson(context.dataStore.data.first()[PulseFeedMemoryKey])
+    private suspend fun accountMemory() =
+        DataStoreMemory(AccountLibrary.accountKey(context.dataStore.data.first()))
+
+    private inner class DataStoreMemory(account: String?) : PulseFeed.MemoryStore {
+        private val key = AccountLibrary.memoryKey(account)
+
+        override suspend fun load(): PulseMemory = PulseMemory.fromJson(context.dataStore.data.first()[key])
 
         override suspend fun save(memory: PulseMemory) {
-            context.safeDataStoreEdit { it[PulseFeedMemoryKey] = memory.toJson() }
+            context.safeDataStoreEdit { it[key] = memory.toJson() }
         }
     }
 

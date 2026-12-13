@@ -1,6 +1,9 @@
 package com.metrolist.music.pulse
 
 import android.content.Context
+import androidx.datastore.preferences.core.stringPreferencesKey
+import com.metrolist.music.constants.PulseFeedMemoryKey
+import com.metrolist.music.playback.MusicService
 import androidx.datastore.preferences.core.Preferences
 import com.metrolist.innertube.utils.parseCookieString
 import com.metrolist.music.constants.AccountChannelHandleKey
@@ -16,7 +19,6 @@ import com.metrolist.music.utils.reconcileMarker
 import com.metrolist.music.utils.safeDataStoreEdit
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import timber.log.Timber
 import java.io.File
 import java.security.MessageDigest
 
@@ -63,62 +65,56 @@ object AccountLibrary {
         MessageDigest.getInstance("SHA-256").digest(identity.lowercase().toByteArray())
             .take(12).joinToString("") { "%02x".format(it) }
 
+    internal fun memoryKey(account: String?) = stringPreferencesKey("pulseMemory_${account ?: "guest"}")
+
     fun prepare(context: Context) {
-        runCatching {
-            val prefs = runBlocking { context.dataStore.data.first() }
-            val root = File(context.filesDir, DIR).apply { mkdirs() }
-            val ownerFile = File(root, OWNER)
-            val owner = ownerFile.takeIf { it.exists() }?.readText()?.trim()?.ifEmpty { null }
-            when (val plan = plan(owner, accountKey(prefs))) {
-                Plan.Keep -> Unit
-                is Plan.Adopt -> {
-                    // Whatever is liked or saved here and not in the account came from another one.
-                    SYNC_SNAPSHOT_FILES.forEach { File(context.filesDir, reconcileMarker(it)).createNewFile() }
-                    ownerFile.writeText(plan.key)
-                    Timber.i("AccountLibrary: library adopted by %s", plan.key)
-                }
-                is Plan.Switch -> {
-                    val parked = File(root, plan.from).apply { mkdirs() }
-                    val incoming = File(root, plan.to)
-                    move(accountFiles(context), parked)
-                    if (incoming.isDirectory) {
-                        incoming.listFiles()?.forEach { file -> move(listOf(file), File(destinationFor(context, file.name))) }
-                        incoming.delete()
-                    }
-                    ownerFile.writeText(plan.to)
-                    // Sync the new account now, not after the cooldown left by the old one.
-                    runBlocking { context.safeDataStoreEdit { it[LastFullSyncKey] = 0L } }
-                    Timber.i("AccountLibrary: switched library %s -> %s", plan.from, plan.to)
-                }
+        val prefs = runBlocking { context.dataStore.data.first() }
+        val root = File(context.filesDir, DIR).apply { mkdirs() }
+        val files = LibraryFiles(root, accountFiles(context))
+        files.finishRestore()
+        val ownerFile = File(root, OWNER)
+        val owner = ownerFile.takeIf { it.exists() }?.readText()?.trim()?.ifEmpty { null }
+        val current = accountKey(prefs)
+        prefs[PulseFeedMemoryKey]?.let { previous ->
+            runBlocking {
+                check(context.safeDataStoreEdit {
+                    it[memoryKey(owner ?: current)] = previous
+                    it.remove(PulseFeedMemoryKey)
+                })
             }
-        }.onFailure { Timber.e(it, "AccountLibrary: could not prepare the account's library") }
+        }
+        when (val plan = plan(owner, current)) {
+            Plan.Keep -> Unit
+            is Plan.Adopt -> {
+                SYNC_SNAPSHOT_FILES.forEach { File(context.filesDir, reconcileMarker(it)).createNewFile() }
+                files.replaceOwner(plan.key)
+            }
+            is Plan.Switch -> {
+                runBlocking { check(context.safeDataStoreEdit { it[LastFullSyncKey] = 0L }) }
+                files.switch(plan.from, plan.to)
+            }
+        }
     }
 
-    /** "Sign out and clear data": what is left (downloaded songs) goes to whoever signs in next. */
-    fun release(context: Context) {
-        File(File(context.filesDir, DIR), OWNER).delete()
+    suspend fun release(context: Context) {
+        val owner = File(File(context.filesDir, DIR), OWNER)
+        if (owner.exists()) {
+            val key = memoryKey(owner.readText().trim())
+            check(context.safeDataStoreEdit { it.remove(key) })
+            check(owner.delete())
+        }
+        playerFiles(context).forEach { if (it.exists()) check(it.delete()) }
     }
+
+    private fun playerFiles(context: Context) = listOf(
+        MusicService.PERSISTENT_QUEUE_FILE,
+        MusicService.PERSISTENT_AUTOMIX_FILE,
+        MusicService.PERSISTENT_PLAYER_STATE_FILE,
+    ).map { File(context.filesDir, it) }
 
     private fun accountFiles(context: Context): List<File> {
         val db = context.getDatabasePath(InternalDatabase.DB_NAME)
-        return listOf(db, File(db.path + "-wal"), File(db.path + "-shm"), File(db.path + "-journal")) +
+        return playerFiles(context) + listOf(db, File(db.path + "-wal"), File(db.path + "-shm"), File(db.path + "-journal")) +
             SYNC_SNAPSHOT_FILES.flatMap { listOf(File(context.filesDir, it), File(context.filesDir, reconcileMarker(it))) }
-    }
-
-    private fun destinationFor(context: Context, name: String): String =
-        if (name.startsWith(InternalDatabase.DB_NAME)) context.getDatabasePath(name).path else File(context.filesDir, name).path
-
-    /** Moves [files] that exist into [target] (a directory, or the exact path for a single file). */
-    private fun move(files: List<File>, target: File) {
-        for (file in files) {
-            if (!file.exists()) continue
-            val to = if (target.isDirectory) File(target, file.name) else target
-            to.parentFile?.mkdirs()
-            to.delete()
-            if (!file.renameTo(to)) {
-                file.copyTo(to, overwrite = true)
-                file.delete()
-            }
-        }
     }
 }
