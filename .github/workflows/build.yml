@@ -30,7 +30,13 @@ jobs:
           distribution: temurin
           java-version: 21
       - uses: gradle/actions/setup-gradle@v4
-      - run: ./gradlew :app:assembleFossDebug :app:testFossDebugUnitTest :innertube:testDebugUnitTest --continue
+      - name: Verify Android with a temporary debug key
+        env:
+          METROLIST_DEBUG_KEYSTORE_PATH: ${{ runner.temp }}/debug.keystore
+        run: |
+          keytool -genkeypair -keystore "$METROLIST_DEBUG_KEYSTORE_PATH" -storepass android -keypass android \
+            -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 30 -dname "CN=Android Debug"
+          ./gradlew :app:assembleFossDebug :app:testFossDebugUnitTest :innertube:testDebugUnitTest --continue
       - run: ./gradlew -p desktop test
 
   build:
