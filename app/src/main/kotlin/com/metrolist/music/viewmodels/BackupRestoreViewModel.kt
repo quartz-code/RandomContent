@@ -10,6 +10,10 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.PreferencesFileSerializer
+import com.metrolist.music.utils.dataStore
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.launch
@@ -33,7 +37,6 @@ import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.db.entities.ArtistEntity
 import com.metrolist.music.db.entities.Song
 import com.metrolist.music.db.entities.SongEntity
-import com.metrolist.music.extensions.div
 import com.metrolist.music.extensions.tryOrNull
 import com.metrolist.music.extensions.zipInputStream
 import com.metrolist.music.extensions.zipOutputStream
@@ -45,7 +48,6 @@ import com.metrolist.music.utils.reportException
 import com.metrolist.music.utils.ArtistNameAliases
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runBlocking
 import timber.log.Timber
 import java.io.File
 import java.io.FileInputStream
@@ -81,20 +83,17 @@ class BackupRestoreViewModel @Inject constructor(
     val telegramCloud: TelegramCloud,
     val telegramInbox: com.metrolist.music.cloud.TelegramInbox,
 ) : ViewModel() {
-    fun backup(context: Context, uri: Uri) {
+    fun backup(context: Context, uri: Uri) = viewModelScope.launch {
         runCatching {
-            context.applicationContext.contentResolver.openOutputStream(uri)?.use {
-                it.buffered().zipOutputStream().use { outputStream ->
-                    (context.filesDir / "datastore" / SETTINGS_FILENAME).inputStream().buffered()
-                        .use { inputStream ->
-                            outputStream.putNextEntry(ZipEntry(SETTINGS_FILENAME))
-                            inputStream.copyTo(outputStream)
-                        }
+            withContext(Dispatchers.IO) {
+                val settings = context.dataStore.data.first().forBackup()
+                val stream = checkNotNull(context.contentResolver.openOutputStream(uri))
+                stream.buffered().zipOutputStream().use { outputStream ->
+                    outputStream.putNextEntry(ZipEntry(SETTINGS_FILENAME))
+                    PreferencesFileSerializer.writeTo(settings, outputStream)
                     outputStream.putNextEntry(ZipEntry(ArtistNameAliases.BACKUP_FILENAME))
                     outputStream.write(ArtistNameAliases.serialize().encodeToByteArray())
-                    runBlocking(Dispatchers.IO) {
-                        database.checkpoint()
-                    }
+                    database.checkpoint()
                     val dbPath = database.openHelper.writableDatabase.path
                     if (dbPath != null) {
                         FileInputStream(dbPath).use { inputStream ->
