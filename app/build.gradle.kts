@@ -46,7 +46,8 @@ android {
         val baseVersionName = requireNotNull(versionName)
         buildConfigField("String", "BASE_VERSION_NAME", "\"$baseVersionName\"")
         // Pulse: the CI build number (build-N) for updates from the app; 0 when built by hand.
-        buildConfigField("int", "PULSE_BUILD", System.getenv("PULSE_BUILD")?.toIntOrNull()?.toString() ?: "0")
+        buildConfigField("Boolean", "UPDATER_AVAILABLE", "false")
+        buildConfigField("int", "PULSE_BUILD", "0")
         buildCommit?.let { versionName = "$baseVersionName+$it" }
         resValue("string", "app_name", appNameOverride ?: "Pulse")
 
@@ -69,26 +70,21 @@ android {
 
     flavorDimensions += listOf("variant")
     productFlavors {
-        // FOSS - Updater, but no gcast
         create("foss") {
             dimension = "variant"
             isDefault = true
             buildConfigField("Boolean", "CAST_AVAILABLE", "false")
-            buildConfigField("Boolean", "UPDATER_AVAILABLE", "true")
         }
 
-        // GMS - Updater and gcast
         create("gms") {
             dimension = "variant"
             buildConfigField("Boolean", "CAST_AVAILABLE", "true")
-            buildConfigField("Boolean", "UPDATER_AVAILABLE", "true")
         }
 
-        // IzzyOnDroid - no gcast, no updater - the ONLY F-droid compliant build
         create("izzy") {
+            buildConfigField("int", "PULSE_BUILD", System.getenv("PULSE_BUILD")?.toIntOrNull()?.toString() ?: "0")
             dimension = "variant"
             buildConfigField("Boolean", "CAST_AVAILABLE", "false")
-            buildConfigField("Boolean", "UPDATER_AVAILABLE", "false")
         }
     }
 

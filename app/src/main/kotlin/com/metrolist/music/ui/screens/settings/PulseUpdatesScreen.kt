@@ -51,17 +51,21 @@ fun PulseUpdatesScreen(navController: NavController) {
     val build = PulseUpdater.currentBuild
 
     PulseScreenScaffold(navController, stringResource(R.string.pulse_updates)) {
+        if (build <= 0) {
+            IntroCard(stringResource(R.string.pulse_update_local))
+            return@PulseScreenScaffold
+        }
         IntroCard(stringResource(R.string.pulse_updates_intro))
         Spacer(Modifier.height(16.dp))
         Text(
-            if (build > 0) stringResource(R.string.pulse_update_installed, build) else stringResource(R.string.pulse_update_local),
+            stringResource(R.string.pulse_update_installed, build),
             style = MaterialTheme.typography.titleMedium,
         )
         Spacer(Modifier.height(12.dp))
         SwitchRow(stringResource(R.string.pulse_update_auto), null, checkOnStart) { checkOnStart = it }
         SwitchRow(stringResource(R.string.pulse_update_test), stringResource(R.string.pulse_update_test_desc), testBuilds) { enabled ->
             testBuilds = enabled
-            if (build > 0) scope.launch { PulseUpdater.checkForUpdate(enabled) }
+            scope.launch { PulseUpdater.checkForUpdate(enabled) }
         }
         Spacer(Modifier.height(16.dp))
 
@@ -84,7 +88,7 @@ fun PulseUpdatesScreen(navController: NavController) {
                 Spacer(Modifier.height(12.dp))
             }
             OutlinedButton(
-                enabled = build > 0 && state !is PulseUpdater.State.Checking,
+                enabled = state !is PulseUpdater.State.Checking,
                 onClick = { scope.launch { PulseUpdater.checkForUpdate(testBuilds) } },
                 modifier = Modifier.fillMaxWidth(),
             ) { Text(stringResource(R.string.pulse_update_check)) }
