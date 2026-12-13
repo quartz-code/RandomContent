@@ -65,6 +65,7 @@ jobs:
           PULSE_STORE_PASSWORD: ${{ secrets.PULSE_STORE_PASSWORD }}
           PULSE_KEY_ALIAS: ${{ secrets.PULSE_KEY_ALIAS }}
           PULSE_KEY_PASSWORD: ${{ secrets.PULSE_KEY_PASSWORD }}
+          PULSE_BUILD: ${{ github.run_number }}
           METROLIST_BUILD_COMMIT: ${{ github.sha }}
 
       - name: Collect APK
@@ -78,6 +79,11 @@ jobs:
           name: Pulse-apk
           path: dist/Pulse.apk
 
+      - name: Prepare release notes
+        run: |
+          python3 .github/scripts/release_notes.py > dist/notes.txt
+          echo 'Android: Pulse.apk • Desktop: Windows (.msi, .zip), Linux (.deb, .rpm, .tar.gz)' >> dist/notes.txt
+
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
@@ -86,13 +92,7 @@ jobs:
           tag_name: build-${{ github.run_number }}
           name: Pulse (Metrolist) ${{ github.run_number }}
           target_commitish: ${{ github.sha }}
-          body: |
-            Сборка из ветки `${{ github.ref_name }}` (${{ github.sha }}).
-            Скачай **Pulse.apk** и установи.
-
-            Pulse для ПК (файлы появятся через несколько минут после APK):
-            - Windows: **Pulse-windows-x64.msi** (установщик) или **Pulse-windows-x64-portable.zip** (без установки).
-            - Linux: **pulse-linux-x64.deb** (Ubuntu, Debian, Mint), **pulse-linux-x64.rpm** (Fedora, openSUSE) или **pulse-linux-x64.tar.gz** (любой дистрибутив).
+          body_path: dist/notes.txt
           files: dist/Pulse.apk
 
   # Pulse for Windows and Linux: its own Gradle build in desktop/. It runs after the APK is

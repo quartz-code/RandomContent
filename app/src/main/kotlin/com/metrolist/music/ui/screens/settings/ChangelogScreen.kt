@@ -46,8 +46,9 @@ fun ChangelogScreen(
     var isLoading by remember { mutableStateOf(true) }
     val uriHandler = LocalUriHandler.current
 
+    val notes = androidx.compose.ui.res.stringArrayResource(R.array.pulse_release_notes)
     LaunchedEffect(Unit) {
-        releases = com.metrolist.music.pulse.PulseChangelog.releases
+        releases = com.metrolist.music.pulse.PulseChangelog.releases(notes.toList())
         isLoading = false
     }
 

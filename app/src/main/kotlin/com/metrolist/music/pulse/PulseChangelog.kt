@@ -1,11 +1,8 @@
 package com.metrolist.music.pulse
 
+import com.metrolist.music.BuildConfig
 import com.metrolist.music.utils.ReleaseInfo
 
-/**
- * Pulse: "What's new" lists this fork's changes instead of upstream Metrolist releases. The repo is
- * private, so the notes ship inside the app. Numbers are the GitHub Actions build numbers.
- */
 object PulseChangelog {
     private data class Entry(val build: Int, val date: String, val changes: List<String>)
 
@@ -204,15 +201,20 @@ object PulseChangelog {
         ),
     )
 
-    val latestBuild: Int = entries.maxOf { it.build }
+    val latestBuild: Int = maxOf(BuildConfig.PULSE_BUILD, entries.maxOf { it.build })
 
-    val releases: List<ReleaseInfo> = entries.map { entry ->
-        ReleaseInfo(
-            tagName = "Pulse ${entry.build}",
-            versionName = "Pulse ${entry.build}",
-            description = entry.changes.joinToString("\n") { "- $it" },
-            releaseDate = entry.date,
-            assets = emptyList(),
-        )
+    fun releases(notes: List<String>): List<ReleaseInfo> {
+        val current = if (BuildConfig.PULSE_BUILD > entries.first().build) {
+            listOf(Entry(BuildConfig.PULSE_BUILD, "", notes))
+        } else emptyList()
+        return (current + entries).map { entry ->
+            ReleaseInfo(
+                tagName = "Pulse ${entry.build}",
+                versionName = "Pulse ${entry.build}",
+                description = entry.changes.joinToString("\n") { "- $it" },
+                releaseDate = entry.date,
+                assets = emptyList(),
+            )
+        }
     }
 }
