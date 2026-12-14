@@ -8,8 +8,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -20,59 +18,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
-import java.time.LocalDate
-import kotlin.math.cos
-import kotlin.math.sin
-
-internal fun LocalDate.isFestive() = monthValue == 12 || (monthValue == 1 && dayOfMonth <= 14)
-
-/** Static decoration behind the controls, including when player motion is disabled. */
-@Composable
-internal fun WinterLights(light: Boolean, modifier: Modifier = Modifier) {
-    val festive by produceState(LocalDate.now().isFestive()) {
-        while (true) {
-            delay(3_600_000)
-            value = LocalDate.now().isFestive()
-        }
-    }
-    if (!festive) return
-    Canvas(modifier.fillMaxSize().clipToBounds()) {
-        val ink = if (light) Color(0xFF175A52) else Color(0xFFDBFFF5)
-        val gold = if (light) Color(0xFFB36A14) else Color(0xFFFFDA88)
-        val w = size.width
-        val h = size.height
-        val unit = minOf(w / 390, 1.4.dp.toPx())
-        val glow = Offset(w * .85f, 0f)
-        drawCircle(Brush.radialGradient(listOf(ink.copy(.16f), Color.Transparent), glow, w * .68f), w * .68f, glow)
-        // Two scallops of fairy lights and hanging eight-point stars.
-        var last = Offset.Zero
-        for (i in 0..80) {
-            val x = i / 80f
-            val arc = sin(x * 2f * Math.PI).toFloat()
-            val point = Offset(x * w, (1f + 15f * arc * arc) * unit)
-            if (i > 0) drawLine(ink.copy(.38f), last, point, unit)
-            last = point
-            if (i % 4 != 2 || i in 29..51) continue
-            val color = if (i % 8 == 2) gold else ink
-            val star = i == 2 || i == 78
-            val bulb = point + Offset(0f, (if (star) 48 else 4) * unit)
-            drawLine(color.copy(.6f), point, bulb, unit)
-            drawCircle(Brush.radialGradient(listOf(color.copy(.48f), Color.Transparent), bulb, 11 * unit), 11 * unit, bulb)
-            drawCircle(color, 2.4f * unit, bulb)
-            if (star) repeat(4) { ray ->
-                val angle = ray * Math.PI / 4
-                val delta = Offset(cos(angle).toFloat(), sin(angle).toFloat()) * (if (ray % 2 == 0) 10f else 6f) * unit
-                drawLine(color, bulb - delta, bulb + delta, 1.5f * unit)
-            }
-        }
-        repeat(54) { i ->
-            val x = ((i * 37) % 100) / 100f
-            val y = ((i * 73 + i * i) % 101) / 101f
-            drawCircle(ink.copy(if (x < .1f || x > .9f) .56f else .24f), (.8f + i % 3 * .55f) * unit, Offset(w * x, h * y))
-        }
-    }
-}
 
 /** Record grooves for years, offset sound waves for months. */
 @Composable

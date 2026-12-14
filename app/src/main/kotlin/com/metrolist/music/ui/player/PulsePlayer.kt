@@ -87,6 +87,8 @@ import androidx.core.graphics.ColorUtils
 import androidx.media3.common.Player
 import coil3.compose.AsyncImage
 import com.metrolist.music.R
+import com.metrolist.music.constants.WinterDecorKey
+import com.metrolist.music.utils.rememberPreference
 import com.metrolist.music.ui.player.PlayerTheme.BottomButton
 import com.metrolist.music.ui.screens.settings.LyricsPosition
 import com.metrolist.music.ui.theme.Oswald
@@ -531,6 +533,7 @@ internal fun PulseProgress(
                 }
             }
     }
+    val winter = rememberWinterSeason()
     val grow by animateFloatAsState(if (dragging) 1f else 0f, label = "pulseThumb")
 
     Column(modifier.fillMaxWidth()) {
@@ -546,6 +549,7 @@ internal fun PulseProgress(
                 val line = 8.dp.toPx()
                 drawRect(p.track, Offset(0f, line), Size(size.width, 1.dp.toPx()))
                 drawRect(p.accent, Offset(0f, line - 1.dp.toPx()), Size(x, 2.dp.toPx()))
+                if (winter) drawSnowBanks(x, theme.light) { line - 1.dp.toPx() }
                 val step = 6.dp.toPx()
                 var tick = 3.dp.toPx()
                 var i = 0
@@ -561,6 +565,7 @@ internal fun PulseProgress(
                 val glow = (9 + 6 * grow).dp.toPx()
                 drawRoundRect(Needle.copy(alpha = 0.25f), Offset(x - glow / 2, 0f), Size(glow, size.height), CornerRadius(glow / 2))
                 drawRoundRect(Needle, Offset(x - 1.5.dp.toPx(), 1.dp.toPx()), Size(3.dp.toPx(), size.height - 2.dp.toPx()), CornerRadius(1.5.dp.toPx()))
+                if (winter && duration > 0) drawSnowball(Offset(x, line), (8 + 2 * grow).dp.toPx())
             }
             PlayerTheme.Slider.THICK -> Canvas(
                 Modifier
@@ -573,7 +578,9 @@ internal fun PulseProgress(
                 val y = (size.height - h) / 2
                 drawRoundRect(p.track, Offset(0f, y), Size(size.width, h), CornerRadius(h / 2))
                 drawRoundRect(p.accent, Offset(0f, y), Size(x, h), CornerRadius(h / 2))
+                if (winter) drawSnowBanks(x, theme.light) { y }
                 if (grow > 0f) drawCircle(p.content, radius = 9.dp.toPx() * grow, center = Offset(x, size.height / 2))
+                if (winter && duration > 0) drawSnowball(Offset(x, size.height / 2), (8 + 2 * grow).dp.toPx())
             }
             PlayerTheme.Slider.WAVE -> Canvas(
                 Modifier
@@ -596,7 +603,9 @@ internal fun PulseProgress(
                 }
                 drawLine(p.track, Offset(x, mid), Offset(size.width, mid), strokeWidth = 3.dp.toPx(), cap = StrokeCap.Round)
                 drawPath(path, p.accent, style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round))
+                if (winter) drawSnowBanks(x, theme.light) { mid - 1.5.dp.toPx() + if (it < x) amplitude * sin(2 * PI * it / wave).toFloat() else 0f }
                 drawCircle(p.accent, radius = (6 + 3 * grow).dp.toPx(), center = Offset(x, mid))
+                if (winter && duration > 0) drawSnowball(Offset(x, mid), (8 + 2 * grow).dp.toPx())
             }
             PlayerTheme.Slider.THIN -> Canvas(
                 Modifier
@@ -609,7 +618,9 @@ internal fun PulseProgress(
                 val y = (size.height - h) / 2
                 drawRoundRect(p.track, Offset(0f, y), Size(size.width, h), CornerRadius(h / 2))
                 drawRoundRect(p.accent, Offset(0f, y), Size(x, h), CornerRadius(h / 2))
+                if (winter) drawSnowBanks(x, theme.light) { y }
                 drawCircle(p.accent, radius = (7 + 2 * grow).dp.toPx(), center = Offset(x, size.height / 2))
+                if (winter && duration > 0) drawSnowball(Offset(x, size.height / 2), (8 + 2 * grow).dp.toPx())
             }
         }
         if (theme.showTime) {
@@ -994,4 +1005,10 @@ private fun PressableBox(
     ) {
         content()
     }
+}
+
+@Composable
+internal fun rememberWinterDecor(): WinterDecor {
+    val (enabled, change) = rememberPreference(WinterDecorKey, defaultValue = true)
+    return WinterDecor(enabled, stringResource(R.string.pulse_winter_decor), change)
 }

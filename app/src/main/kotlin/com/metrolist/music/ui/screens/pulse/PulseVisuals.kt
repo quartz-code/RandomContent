@@ -2,6 +2,7 @@ package com.metrolist.music.ui.screens.pulse
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import com.metrolist.music.ui.player.drawSnowman
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -32,6 +33,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -392,6 +395,7 @@ internal fun PulseHeart(
 ) {
     val tint = LocalPulseTint.current
     val path = remember { Path() }
+    val winter = com.metrolist.music.ui.player.rememberWinterSeason()
     Box(modifier, contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
             val t = time()
@@ -423,6 +427,9 @@ internal fun PulseHeart(
                 }
             }
 
+            if (winter && size.minDimension > 0f) {
+                drawOrnament(t, bass.coerceIn(0f, 1f), tint, path)
+            }
             path.reset()
             val points = 160
             for (k in 0..points) {
@@ -519,3 +526,49 @@ internal fun Modifier.glass(shape: Shape, selected: Brush? = null): Modifier =
     } else {
         background(Color.White.copy(alpha = 0.08f), shape).border(1.dp, Color.White.copy(alpha = 0.12f), shape)
     }
+
+private fun DrawScope.drawOrnament(time: Float, beat: Float, tint: PulseTint, sparkle: Path) {
+    val r = size.minDimension * .415f
+    val gold = Color(0xFFFFDC91)
+    val ice = Color(0xFFAEFFF4)
+    val top = center - Offset(0f, r)
+    drawCircle(gold, r * .084f, top - Offset(0f, r * .116f), style = Stroke(r * .022f))
+    drawRoundRect(
+        Brush.horizontalGradient(listOf(Color.White, gold, Color(0xFFF9A049)), top.x - r * .13f, top.x + r * .13f),
+        top - Offset(.13f * r, .088f * r), Size(.26f * r, .12f * r), CornerRadius(.03f * r),
+    )
+    drawCircle(
+        Brush.radialGradient(listOf(Color.Transparent, ice.copy(.04f), ice.copy(.16f)), center, r),
+        r, center,
+    )
+    drawCircle(
+        Brush.linearGradient(listOf(ice, lerp(tint.second, ice, .45f), Color(0xFF68C4FF))),
+        r, center, alpha = .7f + beat * .3f, style = Stroke(r * (.024f + beat * .015f)),
+    )
+    drawArc(Color.White.copy(.65f), 203f, 39f, false, center - Offset(.914f * r, .914f * r),
+        Size(r * 1.828f, r * 1.828f), style = Stroke(r * .015f))
+    drawSnowman(center + Offset(.82f, .73f) * r, r * .31f)
+    repeat(52) { i ->
+        val angle = i * 2.4f
+        val radius = r * (1.05f + (i * 13 % 29) * .022f)
+        val point = center + Offset(cos(angle), sin(angle)) * radius
+        if (point.y !in 0f..size.height || abs(point.x - center.x) < r * .16f) return@repeat
+        val flicker = .5f + .5f * sin(time * 1.8f + i)
+        drawCircle(if (i % 3 == 0) gold else ice, r * (.004f + .008f * flicker), point, alpha = .36f + .48f * flicker)
+    }
+    repeat(3) { i ->
+        val p = center + when (i) {
+            0 -> Offset(.72f, -.694f)
+            1 -> Offset(-.79f, .613f)
+            else -> Offset(-.91f, -.84f)
+        } * r
+        val d = r * (.15f - .029f * i + .018f * sin(time * 2f + i) + .035f * beat)
+        sparkle.reset()
+        sparkle.moveTo(p.x, p.y - d)
+        sparkle.quadraticTo(p.x + d * .1f, p.y - d * .1f, p.x + d * .8f, p.y)
+        sparkle.quadraticTo(p.x + d * .1f, p.y + d * .1f, p.x, p.y + d)
+        sparkle.quadraticTo(p.x - d * .1f, p.y + d * .1f, p.x - d * .8f, p.y)
+        sparkle.quadraticTo(p.x - d * .1f, p.y - d * .1f, p.x, p.y - d)
+        drawPath(sparkle, if (i == 1) Color.White else gold)
+    }
+}

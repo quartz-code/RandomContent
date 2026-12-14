@@ -241,6 +241,9 @@ private fun Header(title: String, tune: String, icons: PulseIcons, onTune: () ->
         Image(icons.logo, null, modifier = Modifier.size(icons.logoSize))
         Spacer(Modifier.width(if (icons.logoSize > 40.dp) 2.dp else 10.dp))
         Text(title, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+        if (com.metrolist.music.ui.player.rememberWinterSeason()) {
+            com.metrolist.music.ui.player.WinterGift(Modifier.padding(end = 14.dp).size(23.dp))
+        }
         Box(
             Modifier.size(44.dp).clip(CircleShape).glass(CircleShape).clickable(role = Role.Button, onClick = onTune),
             contentAlignment = Alignment.Center,

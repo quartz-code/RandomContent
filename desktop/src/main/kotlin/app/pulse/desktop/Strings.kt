@@ -23,6 +23,7 @@ object Strings {
     val loading = t("Загрузка…", "Loading…")
     val onAir = t("В эфире", "On air")
     val nowPlaying = t("Сейчас играет", "Now playing")
+    val winterDecor = t("Новогоднее оформление", "Holiday decorations")
     val theme = t("Тема плеера", "Player theme")
     val themeIntro = t(
         "Та же тема, что на телефоне: в Pulse на телефоне открой Конструктор плеера → «Поделиться» и вставь сюда сообщение с кодом.",

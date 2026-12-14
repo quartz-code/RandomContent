@@ -31,6 +31,13 @@ object Settings {
             save()
         }
 
+    var winterDecor: Boolean
+        get() = props.getProperty("winterDecor", "true").toBoolean()
+        set(value) {
+            props.setProperty("winterDecor", value.toString())
+            save()
+        }
+
     var volume: Float
         get() = props.getProperty("volume")?.toFloatOrNull() ?: 0.8f
         set(value) {

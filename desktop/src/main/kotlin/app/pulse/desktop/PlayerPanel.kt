@@ -4,6 +4,8 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import com.metrolist.music.ui.player.drawSnowBanks
+import com.metrolist.music.ui.player.drawSnowball
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
@@ -101,10 +104,20 @@ fun PlayerPanel(
     Box(modifier.clipToBounds().background(theme.baseBackground)) {
         ThemeBackground(theme, artwork, artworkUrl)
         ThemeMotion(theme, p.accent, artwork, controller.levels, state.isPlaying)
-        com.metrolist.music.ui.player.WinterLights(theme.light)
+        val winter = com.metrolist.music.ui.player.rememberWinterSeason()
+        if (winter) {
+            val bands = remember { FloatArray(AudioLevels.BANDS) }
+            com.metrolist.music.ui.player.WinterLights(theme.light, state.isPlaying, { controller.levels.read(bands) })
+        }
         Column(Modifier.fillMaxSize().padding(horizontal = 28.dp, vertical = 20.dp)) {
             Header(theme, p, fonts)
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                if (winter) {
+                    com.metrolist.music.ui.player.WinterScene(
+                        theme.light, state.isPlaying && theme.motion != PlayerTheme.Motion.NONE,
+                        Modifier.requiredWidth(maxWidth + 56.dp).height(maxHeight),
+                    )
+                }
                 val side = minOf(maxWidth, maxHeight) * (1f - (theme.artMargin - 8) / 112f)
                 Artwork(theme, p, artworkUrl, state.isPlaying, Modifier.size(side))
             }
@@ -216,6 +229,7 @@ private fun Progress(theme: PlayerTheme, p: Palette, fonts: ThemeFonts, state: P
     var dragging by remember { mutableStateOf<Float?>(null) }
     val duration = state.durationMs.coerceAtLeast(1)
     val fraction = dragging ?: (state.positionMs.toFloat() / duration).coerceIn(0f, 1f)
+    val winter = com.metrolist.music.ui.player.rememberWinterSeason()
     val height = when (theme.slider) {
         PlayerTheme.Slider.THICK -> 14.dp
         PlayerTheme.Slider.DIAL -> 30.dp
@@ -274,6 +288,18 @@ private fun Progress(theme: PlayerTheme, p: Palette, fonts: ThemeFonts, state: P
                 }
                 drawLine(Color(0xFFE0482F), Offset(x, 0f), Offset(x, size.height), 3.dp.toPx(), StrokeCap.Round)
             }
+        }
+        if (winter) drawSnowBanks(x, theme.light) { px ->
+            when (theme.slider) {
+                PlayerTheme.Slider.THIN -> cy - 2f
+                PlayerTheme.Slider.THICK -> 0f
+                PlayerTheme.Slider.WAVE -> cy + size.height * .28f * sin(px / 14.dp.toPx() * PI.toFloat()) - 1.5.dp.toPx()
+                PlayerTheme.Slider.DIAL -> cy - 10.dp.toPx()
+            }
+        }
+        if (winter && state.durationMs > 0) {
+            val y = if (theme.slider == PlayerTheme.Slider.WAVE) cy + size.height * .28f * sin(x / 14.dp.toPx() * PI.toFloat()) else cy
+            drawSnowball(Offset(x, y), 8.dp.toPx())
         }
     }
     if (theme.showTime) {

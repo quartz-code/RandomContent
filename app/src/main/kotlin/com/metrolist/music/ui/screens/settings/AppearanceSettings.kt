@@ -114,6 +114,7 @@ fun AppearanceSettings(
     navController: NavController,
     snackbarHostState: SnackbarHostState,
 ) {
+    val winter = com.metrolist.music.ui.player.LocalWinterDecor.current
     val (appStyle, onAppStyleChange) = rememberEnumPreference(AppStyleKey, defaultValue = AppStyle.RADIO)
     val (darkModeForStyle) = rememberEnumPreference(DarkModeKey, defaultValue = DarkMode.AUTO)
     val systemDarkForStyle = isSystemInDarkTheme()
@@ -625,6 +626,17 @@ fun AppearanceSettings(
             title = stringResource(R.string.theme),
             items =
                 buildList {
+                    if (winter != null) {
+                        add(
+                            Material3SettingsItem(
+                                icon = painterResource(R.drawable.small_icon),
+                                title = { Text(winter.label) },
+                                description = { Text(stringResource(R.string.pulse_winter_hint)) },
+                                trailingContent = { Switch(checked = winter.enabled, onCheckedChange = winter.change) },
+                                onClick = { winter.change(!winter.enabled) },
+                            ),
+                        )
+                    }
                     add(
                         Material3SettingsItem(
                             icon = painterResource(R.drawable.speed),

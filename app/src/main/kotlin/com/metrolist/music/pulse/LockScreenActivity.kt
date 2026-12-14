@@ -35,6 +35,8 @@ import com.metrolist.music.playback.MusicService.MusicBinder
 import com.metrolist.music.playback.PlayerConnection
 import com.metrolist.music.ui.player.LockScreenPlayer
 import com.metrolist.music.ui.player.rememberPlayerTheme
+import com.metrolist.music.ui.player.LocalWinterDecor
+import com.metrolist.music.ui.player.rememberWinterDecor
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.get
 import dagger.hilt.android.AndroidEntryPoint
@@ -100,7 +102,10 @@ class LockScreenActivity : ComponentActivity() {
             }
             MaterialTheme(colorScheme = darkColorScheme()) {
                 playerConnection?.let { connection ->
-                    CompositionLocalProvider(LocalPlayerConnection provides connection) {
+                    CompositionLocalProvider(
+                        LocalPlayerConnection provides connection,
+                        LocalWinterDecor provides rememberWinterDecor(),
+                    ) {
                         LockScreenPlayer(onUnlock = ::unlock)
                     }
                 }

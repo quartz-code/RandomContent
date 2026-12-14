@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Pulse logo: a beat spreading in rings. Made by assets/logo/build_icons.py; edit that, not this. -->
+<!-- Generated from assets/logo/pulse.svg by build_icons.py -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
-    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <path android:strokeWidth="2.13" android:strokeAlpha="0.35" android:pathData="M26.97,54.00a27.03,27.03 0 1,1 54.07,0a27.03,27.03 0 1,1 -54.07,0" android:strokeColor="#FFFFFFFF">
-    </path>
-    <path android:strokeWidth="3.04" android:strokeAlpha="0.65" android:pathData="M34.56,54.00a19.44,19.44 0 1,1 38.88,0a19.44,19.44 0 1,1 -38.88,0" android:strokeColor="#FFFFFFFF">
-    </path>
-    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="3.16" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M46.41,54.00 L49.75,54.00 L51.87,49.44 L54.91,59.16 L57.34,51.57 L58.86,54.00 L61.59,54.00" />
+    android:width="108dp" android:height="108dp" android:viewportWidth="512" android:viewportHeight="512">
+    <group android:scaleX="0.68" android:scaleY="0.68" android:translateX="81.92" android:translateY="81.92">
+        <path android:pathData="M309 94 A171 171 0 1 0 423 220" android:strokeWidth="40" android:strokeLineCap="round" android:strokeLineJoin="round" android:strokeColor="#FFFFFF"/>
+        <path android:pathData="M151 263 H188 Q195 263 199 251 L226 177 Q229 168 232 179 L279 341 Q282 352 286 341 L315 270 Q318 263 325 263 H361" android:strokeWidth="38" android:strokeLineCap="round" android:strokeLineJoin="round" android:strokeColor="#FFFFFF"/>
+        <path android:pathData="M386 69 Q393 122 443 133 Q393 143 386 197 Q377 143 328 133 Q377 122 386 69 Z" android:fillColor="#FFFFFF"/>
+    </group>
 </vector>

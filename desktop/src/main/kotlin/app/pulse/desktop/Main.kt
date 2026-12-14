@@ -37,6 +37,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import com.metrolist.music.ui.player.LocalWinterDecor
+import com.metrolist.music.ui.player.WinterDecor
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -186,6 +189,13 @@ fun PulseApp(
     val likedIds by library.likedIds.collectAsState()
     val account by Account.info.collectAsState()
     var theme by remember { mutableStateOf(initialTheme) }
+    var winter by remember { mutableStateOf(Settings.winterDecor) }
+    val decor = remember(winter) {
+        WinterDecor(winter, Strings.winterDecor) {
+            winter = it
+            Settings.winterDecor = it
+        }
+    }
     var showTheme by remember { mutableStateOf(false) }
     var showAccount by remember { mutableStateOf(false) }
     val fonts = ThemeFonts(FontFamily(Font(Res.font.oswald)), FontFamily(Font(Res.font.pt_mono)))
@@ -208,24 +218,29 @@ fun PulseApp(
 
     MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFFB8C4FF), surface = Color(0xFF15161A), background = Color(0xFF101114))) {
         Box(Modifier.fillMaxSize()) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            Row(Modifier.fillMaxSize()) {
-                Library(
-                    songs, library, importer, pulse, state,
-                    onTheme = { showTheme = true },
-                    onAccount = { showAccount = true },
-                    onRecaps = { appScope.launch { recapList = withContext(Dispatchers.IO) { Recaps.list(History.default.all()) } } },
-                    modifier = Modifier.weight(1f).fillMaxHeight(),
-                )
-                PlayerPanel(
-                    theme, state, controller, fonts,
-                    liked = state.current?.let { it.videoId in likedIds }.takeIf { account != null },
-                    onLike = { state.current?.let(library::toggleLike) },
-                    modifier = Modifier.width(420.dp).fillMaxHeight(),
-                )
+            CompositionLocalProvider(LocalWinterDecor provides decor) {
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    Row(Modifier.fillMaxSize()) {
+                        Box(Modifier.weight(1f).fillMaxHeight()) {
+                            Library(
+                                songs, library, importer, pulse, state,
+                                onTheme = { showTheme = true },
+                                onAccount = { showAccount = true },
+                                onRecaps = { appScope.launch { recapList = withContext(Dispatchers.IO) { Recaps.list(History.default.all()) } } },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            com.metrolist.music.ui.player.PageSnow(false, Modifier.matchParentSize())
+                        }
+                        PlayerPanel(
+                            theme, state, controller, fonts,
+                            liked = state.current?.let { it.videoId in likedIds }.takeIf { account != null },
+                            onLike = { state.current?.let(library::toggleLike) },
+                            modifier = Modifier.width(420.dp).fillMaxHeight(),
+                        )
+                    }
+                }
             }
-        }
-        recap?.let { RecapStories(it, theme, fonts, rememberReplaySound(controller, together), onClose = { recap = null }) }
+            recap?.let { RecapStories(it, theme, fonts, rememberReplaySound(controller, together), onClose = { recap = null }) }
         }
         recapList?.let { entries ->
             RecapsDialog(entries, onOpen = { recapList = null; openRecap(it) }, onDismiss = { recapList = null })
@@ -267,6 +282,7 @@ fun PulseApp(
         if (showTheme) {
             ThemeDialog(
                 current = theme,
+                decor = decor,
                 onApply = {
                     theme = it
                     Settings.saveTheme(it)
@@ -439,7 +455,7 @@ internal fun Hint(text: String) {
 
 /** The phone's theme on the computer: paste the share message, or start from a preset. */
 @Composable
-private fun ThemeDialog(current: PlayerTheme, onApply: (PlayerTheme) -> Unit, onDismiss: () -> Unit) {
+private fun ThemeDialog(current: PlayerTheme, decor: WinterDecor, onApply: (PlayerTheme) -> Unit, onDismiss: () -> Unit) {
     var text by remember { mutableStateOf("") }
     val parsed = remember(text) { PlayerTheme.fromCode(text) }
     AlertDialog(
@@ -447,6 +463,10 @@ private fun ThemeDialog(current: PlayerTheme, onApply: (PlayerTheme) -> Unit, on
         title = { Text(Strings.theme) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(decor.label, modifier = Modifier.weight(1f))
+                    androidx.compose.material3.Switch(checked = decor.enabled, onCheckedChange = decor.change)
+                }
                 Text(Strings.themeIntro, fontSize = 14.sp)
                 OutlinedTextField(
                     value = text,

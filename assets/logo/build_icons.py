@@ -1,79 +1,86 @@
-"""Pulse: builds every app icon from the rings logo (pulse.svg's geometry).
+"""Pulse: builds every app icon from the vector paths in pulse.svg.
 
 Run from the repository root: python3 assets/logo/build_icons.py
 Writes the Android adaptive icon layers (vector), the legacy raster mipmaps, the Play Store icon
-and the desktop app's icons. Needs Chromium (to rasterise SVG) and Pillow.
+and the desktop app's icons. Needs Inkscape or Chromium, and Pillow.
 """
-import io, os, shutil, subprocess, sys, tempfile
+import os, shutil, subprocess, sys, tempfile
+from pathlib import Path
+from xml.etree import ElementTree as ET
 from PIL import Image
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 RES = os.path.join(ROOT, 'app/src/main/res')
-INK, CORAL, AMBER = '#14131A', '#FF4F7B', '#FFA24C'
-
-# The logo in a 512 box, centred at 256: rings, a disc and the beat across it.
-RINGS = [(178, 14, 0.35), (128, 20, 0.65)]
-DISC = 74
-BEAT = [(-50, 0), (-28, 0), (-14, -30), (6, 34), (22, -16), (32, 0), (50, 0)]
-BEAT_WIDTH = 13
+MASTER = os.path.join(ROOT, 'assets/logo/pulse.svg')
 
 
-def svg(size, background=True, rounded=True, scale=1.0, mono=False):
-    """The logo as SVG; [scale] shrinks it inside the box (adaptive icons keep a safe margin)."""
-    c = size / 2
-    k = size / 512 * scale
-    grad = '<defs><linearGradient id="g" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="%s"/><stop offset="1" stop-color="%s"/></linearGradient></defs>' % (CORAL, AMBER)
-    paint = '#FFFFFF' if mono else 'url(#g)'
-    parts = [grad]
-    if background:
-        parts.append('<rect width="%d" height="%d" rx="%s" fill="%s"/>' % (size, size, size * 116 / 512 if rounded else 0, INK))
-    for r, w, a in RINGS:
-        parts.append('<circle cx="%s" cy="%s" r="%s" fill="none" stroke="%s" stroke-width="%s" opacity="%s"/>' % (c, c, r * k, paint, w * k, a))
-    beat = ' '.join(('M' if i == 0 else 'L') + '%s %s' % (c + x * k, c + y * k) for i, (x, y) in enumerate(BEAT))
-    if mono:
-        # One colour only: the beat stands on its own where the disc would be.
-        parts.append('<path d="%s" fill="none" stroke="#FFFFFF" stroke-width="%s" stroke-linecap="round" stroke-linejoin="round"/>' % (beat, BEAT_WIDTH * 1.6 * k))
-    else:
-        parts.append('<circle cx="%s" cy="%s" r="%s" fill="%s"/>' % (c, c, DISC * k, paint))
-        parts.append('<path d="%s" fill="none" stroke="%s" stroke-width="%s" stroke-linecap="round" stroke-linejoin="round"/>' % (beat, INK, BEAT_WIDTH * k))
-    return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %d %d" width="%d" height="%d">%s</svg>' % (size, size, size, size, ''.join(parts))
+def svg(size, rounded=True):
+    with open(MASTER) as source:
+        text = source.read().replace('width="512" height="512"', f'width="{size}" height="{size}"', 1)
+    return text if rounded else text.replace('rx="116"', 'rx="0"')
 
 
 def render(svg_text, size):
-    chrome = next((os.path.join(d, 'chrome-linux/chrome') for d in sorted(os.listdir('/opt/pw-browsers')) if d.startswith('chromium-')), None)
-    chrome = os.path.join('/opt/pw-browsers', chrome) if chrome else shutil.which('chromium')
+    if shutil.which('inkscape'):
+        import io
+        png = subprocess.run(['inkscape', '--pipe', '--export-type=png', '--export-filename=-',
+                              f'--export-width={size}', f'--export-height={size}'],
+                             input=svg_text.encode(), stdout=subprocess.PIPE, check=True)
+        return Image.open(io.BytesIO(png.stdout)).convert('RGBA')
+    chrome = shutil.which('chromium') or shutil.which('google-chrome')
+    if not chrome:
+        chrome = str(next(Path('/opt/pw-browsers').glob('chromium-*/chrome-linux/chrome')))
     with tempfile.TemporaryDirectory() as tmp:
         page = os.path.join(tmp, 'icon.html')
         with open(page, 'w') as f:
             f.write('<html><body style="margin:0;background:transparent">%s</body></html>' % svg_text)
         out = os.path.join(tmp, 'icon.png')
         subprocess.run([chrome, '--headless', '--no-sandbox', '--disable-gpu', '--hide-scrollbars', '--default-background-color=00000000',
-                        '--screenshot=' + out, '--window-size=%d,%d' % (size, size), 'file://' + page], check=True, capture_output=True)
+                        '--screenshot=' + out, '--window-size=%d,%d' % (size, size + 128), 'file://' + page], check=True, capture_output=True)
         return Image.open(out).convert('RGBA').crop((0, 0, size, size))
 
 
-def vector(mono=False, scale=0.72, size_dp=108):
-    """The adaptive foreground (or monochrome) layer: 108dp, the logo inside the 66dp safe circle."""
-    k = 108 / 512 * scale
-    c = 54
-    def ring(r, w, a):
-        rr = r * k
-        stroke = '        <aapt:attr name="android:strokeColor"><gradient android:type="linear" android:startX="0" android:startY="108" android:endX="108" android:endY="0" android:startColor="%s" android:endColor="%s"/></aapt:attr>\n' % (CORAL, AMBER)
-        return ('    <path android:strokeWidth="%.2f" android:strokeAlpha="%s" android:pathData="M%.2f,%.2fa%.2f,%.2f 0 1,1 %.2f,0a%.2f,%.2f 0 1,1 %.2f,0"%s>\n%s    </path>\n'
-                % (w * k, a, c - rr, c, rr, rr, 2 * rr, rr, rr, -2 * rr, ' android:strokeColor="#FFFFFFFF"' if mono else '', '' if mono else stroke))
-    beat = ' '.join(('M' if i == 0 else 'L') + '%.2f,%.2f' % (c + x * k, c + y * k) for i, (x, y) in enumerate(BEAT))
-    body = ''.join(ring(*r) for r in RINGS)
-    if mono:
-        body += '    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="%.2f" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="%s" />\n' % (BEAT_WIDTH * 1.6 * k, beat)
-    else:
-        rr = DISC * k
-        body += ('    <path android:pathData="M%.2f,%.2fa%.2f,%.2f 0 1,1 %.2f,0a%.2f,%.2f 0 1,1 %.2f,0">\n'
-                 '        <aapt:attr name="android:fillColor"><gradient android:type="linear" android:startX="%.2f" android:startY="%.2f" android:endX="%.2f" android:endY="%.2f" android:startColor="%s" android:endColor="%s"/></aapt:attr>\n'
-                 '    </path>\n' % (c - rr, c, rr, rr, 2 * rr, rr, rr, -2 * rr, c - rr, c + rr, c + rr, c - rr, CORAL, AMBER))
-        body += '    <path android:strokeColor="#FF14131A" android:strokeWidth="%.2f" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="%s" />\n' % (BEAT_WIDTH * k, beat)
-    return ('<?xml version="1.0" encoding="utf-8"?>\n<!-- Pulse logo: a beat spreading in rings. Made by assets/logo/build_icons.py; edit that, not this. -->\n'
-            '<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"\n'
-            '    android:width="%ddp" android:height="%ddp" android:viewportWidth="108" android:viewportHeight="108">\n%s</vector>\n' % (size_dp, size_dp, body))
+def vector(mono=False, scale=0.68, size_dp=108):
+    # A shared 512-unit viewport keeps SVG and adaptive paths aligned.
+    master = ET.parse(MASTER)
+    gradients = {g.get('id'): g for g in master.findall('.//{*}linearGradient')}
+    offset = 256 * (1 - scale)
+    paths = [
+        '<?xml version="1.0" encoding="utf-8"?>',
+        '<!-- Generated from assets/logo/pulse.svg by build_icons.py -->',
+        '<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"',
+        f'    android:width="{size_dp}dp" android:height="{size_dp}dp" android:viewportWidth="512" android:viewportHeight="512">',
+        f'    <group android:scaleX="{scale}" android:scaleY="{scale}" android:translateX="{offset:.2f}" android:translateY="{offset:.2f}">',
+    ]
+    for path in master.findall('./{*}g/{*}path'):
+        fill, stroke = path.get('fill'), path.get('stroke')
+        width = path.get('stroke-width')
+        if mono:
+            if fill != 'none':
+                fill, stroke, width = '#FFFFFF', None, None
+            else:
+                stroke = '#FFFFFF'
+        attrs = [f'android:pathData="{path.get("d")}"']
+        inner = []
+        if width:
+            attrs.append(f'android:strokeWidth="{width}" android:strokeLineCap="round" android:strokeLineJoin="round"')
+        for prop, paint in [('fillColor', fill), ('strokeColor', stroke)]:
+            if not paint or paint == 'none':
+                continue
+            if not paint.startswith('url'):
+                attrs.append(f'android:{prop}="{paint}"')
+                continue
+            gradient = gradients[paint[5:-1]]
+            coords = ' '.join(f'android:{key}="{gradient.get(src)}"' for key, src in
+                              [('startX', 'x1'), ('startY', 'y1'), ('endX', 'x2'), ('endY', 'y2')])
+            inner.append(f'            <aapt:attr name="android:{prop}"><gradient {coords}>')
+            for stop in gradient:
+                inner.append(f'                <item android:offset="{stop.get("offset")}" android:color="{stop.get("stop-color")}"/>')
+            inner.append('            </gradient></aapt:attr>')
+        paths.append('        <path ' + ' '.join(attrs) + ('>' if inner else '/>'))
+        if inner:
+            paths.extend(inner + ['        </path>'])
+    return '\n'.join(paths + ['    </group>', '</vector>', ''])
 
 
 def main():
@@ -98,14 +105,15 @@ def main():
         for name, img in (('ic_launcher', square), ('ic_launcher_round', round_)):
             img.save(os.path.join(folder, name + '.webp'), 'WEBP', lossless=True)
         square.save(os.path.join(folder, 'ic_launcher_static.png'))
-    render(svg(512), 512).save(os.path.join(ROOT, 'assets/ic_launcher-playstore.png'))
+    big = render(svg(512), 512)
+    for name in ['assets/ic_launcher-playstore.png', 'app/src/main/ic_launcher-playstore.png']:
+        big.save(os.path.join(ROOT, name))
     store = os.path.join(ROOT, 'fastlane/metadata/android/en-US/images/icon.png')
     if os.path.isdir(os.path.dirname(store)):
-        render(svg(512), 512).save(store)
+        big.save(store)
     # Desktop: a PNG for Linux, an ICO with several sizes for Windows.
     icons = os.path.join(ROOT, 'desktop/icons')
     os.makedirs(icons, exist_ok=True)
-    big = render(svg(512), 512)
     big.save(os.path.join(icons, 'pulse.png'))
     big.save(os.path.join(icons, 'pulse.ico'), sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
     print('icons written')

@@ -205,6 +205,8 @@ import com.metrolist.music.ui.component.rememberBottomSheetState
 import com.metrolist.music.ui.component.shimmer.ShimmerTheme
 import com.metrolist.music.ui.menu.YouTubeSongMenu
 import com.metrolist.music.ui.player.BottomSheetPlayer
+import com.metrolist.music.ui.player.LocalWinterDecor
+import com.metrolist.music.ui.player.rememberWinterDecor
 import com.metrolist.music.ui.screens.Screens
 import com.metrolist.music.ui.screens.navigationBuilder
 import com.metrolist.music.ui.screens.settings.ChangelogScreen
@@ -1082,6 +1084,7 @@ class MainActivity : FragmentActivity() {
                 val artistNameAliases by ArtistNameAliases.aliases.collectAsStateWithLifecycle()
 
                 CompositionLocalProvider(
+                    LocalWinterDecor provides rememberWinterDecor(),
                     LocalDatabase provides database,
                     LocalNavController provides navController,
                     LocalContentColor provides if (pureBlack) Color.White else contentColorFor(MaterialTheme.colorScheme.surface),
@@ -1458,6 +1461,9 @@ class MainActivity : FragmentActivity() {
                                         activity = this@MainActivity,
                                         snackbarHostState = snackbarHostState,
                                     )
+                                }
+                                if (!playerBottomSheetState.isExpanded) {
+                                    com.metrolist.music.ui.player.PageSnow(!useDarkTheme, Modifier.matchParentSize())
                                 }
                             }
                         }

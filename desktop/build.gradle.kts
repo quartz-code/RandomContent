@@ -33,6 +33,7 @@ val sharedSources by tasks.registering(Sync::class) {
     from("../app/src/main/kotlin") {
         include("com/metrolist/music/ui/player/PlayerTheme.kt")
         include("com/metrolist/music/ui/player/PulsePosters.kt")
+        include("com/metrolist/music/ui/player/WinterScene.kt")
         include("com/metrolist/music/ui/player/ListeningChart.kt")
         include("com/metrolist/music/pulse/LoginTransfer.kt")
         include("com/metrolist/music/listentogether/Protocol.kt")

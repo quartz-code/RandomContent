@@ -132,6 +132,9 @@ private fun ColumnScope.MusicPage(words: PulseWords, icons: PulseIcons, chosen: 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ColumnScope.LookPage(words: PulseWords, icons: PulseIcons, look: PulseLook, onLook: (PulseLook) -> Unit, onShare: (PulseLook) -> Unit, onPaste: () -> Unit) {
+    com.metrolist.music.ui.player.LocalWinterDecor.current?.let { winter ->
+        Toggle(winter.label, null, winter.enabled, winter.change)
+    }
     Section(words.colors)
     // Four to a row, all in sight: in one scrolling row the last ones hid behind the edge.
     PulseLook.Palette.shown.chunked(4).forEach { row ->

@@ -496,6 +496,7 @@ enum class DoubleTapArt {
 /** Pulse: how the full-screen player looks; the three designs from the Figma board. */
 val PlayerDesignKey = stringPreferencesKey("pulsePlayerDesign")
 /** Pulse: the player builder's theme as JSON; when empty the preset of [PlayerDesignKey] is used. */
+val WinterDecorKey = booleanPreferencesKey("pulseWinterDecor")
 val PlayerThemeKey = stringPreferencesKey("pulsePlayerTheme")
 
 // Pulse: saved themes ("My themes") and the evening theme with its schedule.

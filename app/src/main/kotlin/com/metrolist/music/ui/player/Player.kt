@@ -611,6 +611,7 @@ fun BottomSheetPlayer(
     val bottomSheetBackgroundColor = playerTheme.baseBackground
 
     val backgroundAlpha = state.progress.coerceIn(0f, 1f)
+    val winter = rememberWinterSeason()
 
     // Pulse: the light design colours its controls from the artwork.
     CompositionLocalProvider(LocalPulseArtworkColor provides gradientColors.firstOrNull()) {
@@ -630,13 +631,19 @@ fun BottomSheetPlayer(
                     thumbnailUrl = mediaMetadata?.thumbnailUrl,
                     modifier = Modifier.alpha(backgroundAlpha),
                 )
-                if (backgroundAlpha > 0f) WinterLights(playerTheme.light, Modifier.alpha(backgroundAlpha))
-                if (playerTheme.motion != PlayerTheme.Motion.NONE) {
+                val lights = winter && backgroundAlpha > 0f
+                if (lights || playerTheme.motion != PlayerTheme.Motion.NONE) {
                     // Crossfade swaps the underlying player, so the session is read again per song.
                     val audioSessionId = remember(mediaMetadata?.id) { playerConnection.player.audioSessionId }
-                    val motionActive = state.isExpanded && isPlaying
-                    val levels = rememberAudioLevels(audioSessionId, motionActive && playerTheme.usesVisualizer)
-                    PulseMotionLayer(
+                    val lifecycle by androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+                    val visible = state.isExpanded && lifecycle.isAtLeast(Lifecycle.State.STARTED)
+                    val motionActive = visible && isPlaying
+                    val listenForLights = remember(lights, motionActive, context) {
+                        lights && motionActive && context.canVisualize()
+                    }
+                    val levels = rememberAudioLevels(audioSessionId, motionActive && (playerTheme.usesVisualizer || listenForLights))
+                    if (lights) WinterLights(playerTheme.light, visible && effectiveIsPlaying, levels, Modifier.alpha(backgroundAlpha))
+                    if (playerTheme.motion != PlayerTheme.Motion.NONE) PulseMotionLayer(
                         theme = playerTheme,
                         artworkColors = gradientColors,
                         accent = pulsePalette(playerTheme).accent,
@@ -866,6 +873,13 @@ fun BottomSheetPlayer(
                                 .weight(1f)
                                 .nestedScroll(state.preUpPostDownNestedScrollConnection),
                     ) {
+                        if (winter && !showInlineLyrics && !hidePlayerThumbnail && backgroundAlpha > 0f) {
+                            WinterScene(
+                                playerTheme.light,
+                                state.isExpanded && effectiveIsPlaying && playerTheme.motion != PlayerTheme.Motion.NONE,
+                                Modifier.matchParentSize().alpha(backgroundAlpha),
+                            )
+                        }
                         // Remember lambdas to prevent unnecessary recomposition
                         val currentSliderPosition by rememberUpdatedState(sliderPosition)
                         val sliderPositionProvider = remember { { currentSliderPosition } }
@@ -936,6 +950,13 @@ fun BottomSheetPlayer(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier.weight(1f),
                     ) {
+                        if (winter && !showInlineLyrics && !hidePlayerThumbnail && backgroundAlpha > 0f) {
+                            WinterScene(
+                                playerTheme.light,
+                                state.isExpanded && effectiveIsPlaying && playerTheme.motion != PlayerTheme.Motion.NONE,
+                                Modifier.matchParentSize().alpha(backgroundAlpha),
+                            )
+                        }
                         // Remember lambdas to prevent unnecessary recomposition
                         val currentSliderPosition by rememberUpdatedState(sliderPosition)
                         val sliderPositionProvider = remember { { currentSliderPosition } }
