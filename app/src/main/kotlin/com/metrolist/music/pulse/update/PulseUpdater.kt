@@ -6,9 +6,9 @@ import android.provider.Settings
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import com.metrolist.music.BuildConfig
+import com.metrolist.music.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -34,9 +34,9 @@ object PulseUpdater {
         data object Checking : State
         data object UpToDate : State
         data class Available(val update: PulseReleases.Update) : State
-        data class Downloading(val update: PulseReleases.Update, val progress: Float) : State
+        data class Downloading(val update: PulseReleases.Update, val bytes: Long, val fallback: Boolean) : State
         data class Ready(val update: PulseReleases.Update, val file: File) : State
-        data class Failed(val update: PulseReleases.Update?) : State
+        data class Failed(val update: PulseReleases.Update?, val message: Int = R.string.pulse_update_download_failed, val status: Int = 0) : State
     }
 
     /** This build's number from CI; 0 for a build made by hand, which is never offered updates. */
@@ -50,13 +50,14 @@ object PulseUpdater {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val checks = kotlinx.coroutines.sync.Mutex()
-    private var download: Job? = null
+    private val downloader = ApkDownload()
 
     /** Looks for a newer build; null when there is none or GitHub could not be reached. */
     suspend fun checkForUpdate(testBuilds: Boolean): PulseReleases.Update? = withContext(Dispatchers.IO) {
         checks.withLock {
-            if (download?.isActive == true) return@withContext (state.value as? State.Downloading)?.update
-            _state.value = State.Checking
+            (state.value as? State.Downloading)?.let { return@withContext it.update }
+            val previous = state.value
+            if (previous is State.Downloading || !_state.compareAndSet(previous, State.Checking)) return@withContext null
             val update = runCatching {
                 PulseReleases.update(PulseReleases.parse(get(PulseReleases.API)), currentBuild, testBuilds, needApk = true)
             }
@@ -75,17 +76,27 @@ object PulseUpdater {
             openInstaller(app, it.file)
             return
         }
-        if (download?.isActive == true) return
-        download = scope.launch {
+        val before = state.value
+        if (before is State.Downloading || before is State.Checking ||
+            !_state.compareAndSet(before, State.Downloading(update, 0, false))
+        ) return
+        scope.launch {
             val file = File(app.cacheDir, "updates/Pulse-${update.release.build}.apk")
-            _state.value = State.Downloading(update, 0f)
-            val done = runCatching { fetch(requireNotNull(update.release.apk), file, update.release.apkSize, requireNotNull(update.release.digest)) { _state.value = State.Downloading(update, it) } }
-            if (done.isSuccess) {
+            try {
+                downloader.fetch(update.release, file, currentBuild) { bytes, fallback ->
+                    _state.value = State.Downloading(update, bytes, fallback)
+                }
                 _state.value = State.Ready(update, file)
-                openInstaller(app, file)
-            } else {
-                file.delete()
-                _state.value = State.Failed(update)
+                withContext(Dispatchers.Main) { openInstaller(app, file) }
+            } catch (error: Exception) {
+                val message = when (error) {
+                    is ApkDownload.InvalidFile -> R.string.pulse_update_invalid
+                    is ApkDownload.NoSpace -> R.string.pulse_update_space
+                    is ApkDownload.HttpError -> R.string.pulse_update_http
+                    is java.io.InterruptedIOException -> R.string.pulse_update_timeout
+                    else -> R.string.pulse_update_download_failed
+                }
+                _state.value = State.Failed(update, message, (error as? ApkDownload.HttpError)?.status ?: 0)
             }
         }
     }
@@ -95,15 +106,16 @@ object PulseUpdater {
      * settings switch for that opens instead, and the listener comes back and taps install again.
      */
     private fun openInstaller(context: Context, file: File) {
-        val intent = if (!context.packageManager.canRequestPackageInstalls()) {
-            Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, "package:${context.packageName}".toUri())
-        } else {
-            Intent(Intent.ACTION_VIEW)
-                .setDataAndType(FileProvider.getUriForFile(context, "${context.packageName}.FileProvider", file), "application/vnd.android.package-archive")
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        runCatching { context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-            .onFailure { _state.value = State.Failed((_state.value as? State.Ready)?.update) }
+        runCatching {
+            val intent = if (!context.packageManager.canRequestPackageInstalls()) {
+                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, "package:${context.packageName}".toUri())
+            } else {
+                Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(FileProvider.getUriForFile(context, "${context.packageName}.FileProvider", file), "application/vnd.android.package-archive")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure { _state.value = State.Failed((_state.value as? State.Ready)?.update, R.string.pulse_update_installer_error) }
     }
 
     private fun open(url: String): HttpURLConnection =
@@ -122,46 +134,6 @@ object PulseUpdater {
             return connection.inputStream.bufferedReader().use { it.readText() }
         } finally {
             connection.disconnect()
-        }
-    }
-
-    /** The release file; GitHub redirects it to its storage, which HttpURLConnection follows. */
-    private fun fetch(url: String, target: File, expected: Long, digest: String, onProgress: (Float) -> Unit) {
-        target.parentFile?.listFiles()?.forEach { it.delete() }
-        target.parentFile?.mkdirs()
-        val partial = File(target.path + ".part")
-        val connection = open(url)
-        try {
-            check(connection.responseCode == HttpURLConnection.HTTP_OK) { "download: ${connection.responseCode}" }
-            val total = expected
-            val hash = java.security.MessageDigest.getInstance("SHA-256")
-            var read = 0L
-            var shown = 0f
-            connection.inputStream.use { input ->
-                partial.outputStream().use { output ->
-                    val buffer = ByteArray(64 * 1024)
-                    while (true) {
-                        val n = input.read(buffer)
-                        if (n < 0) break
-                        check(read + n <= total)
-                        hash.update(buffer, 0, n)
-                        output.write(buffer, 0, n)
-                        read += n
-                        val progress = if (total > 0) (read.toFloat() / total).coerceAtMost(1f) else 0f
-                        if (progress - shown >= 0.01f) {
-                            shown = progress
-                            onProgress(progress)
-                        }
-                    }
-                }
-            }
-            // A cut-off download would fail in the installer with a vague "problem parsing".
-            check(read == total) { "download: $read of $total" }
-            check(hash.digest().joinToString("", prefix = "sha256:") { "%02x".format(it) } == digest)
-            check(partial.renameTo(target)) { "download: rename" }
-        } finally {
-            connection.disconnect()
-            partial.delete()
         }
     }
 }

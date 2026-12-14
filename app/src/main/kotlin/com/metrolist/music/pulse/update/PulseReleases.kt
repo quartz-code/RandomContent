@@ -30,6 +30,7 @@ object PulseReleases {
         val testBuild: Boolean,
         val date: String,
         val notes: List<String>,
+        val assetApi: String? = null,
     )
 
     /** The newest release to offer, with what changed since the installed build. */
@@ -48,6 +49,7 @@ object PulseReleases {
 
     @Serializable
     private data class GitHubAsset(
+        val id: Long = 0,
         val name: String = "",
         @SerialName("browser_download_url") val url: String = "",
         val size: Long = 0,
@@ -73,6 +75,7 @@ object PulseReleases {
                     build, release.page, apk?.url, apk?.size ?: 0, apk?.digest,
                     files.map { it.name }.toSet(), release.prerelease, release.date.orEmpty(),
                     notesOf(release.body.orEmpty()),
+                    apk?.id?.takeIf { it > 0 }?.let { "https://api.github.com/repos/quartz-code/RandomContent/releases/assets/$it" },
                 )
             }
             .sortedByDescending { it.build }
@@ -101,5 +104,6 @@ object PulseReleases {
             .map { it.trim() }
             .filter { it.startsWith("- ") }
             .map { it.removePrefix("- ").trim() }
+            .filter { line -> line.any { it in 'А'..'я' || it == 'ё' || it == 'Ё' } }
     }
 }

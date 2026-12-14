@@ -1,5 +1,8 @@
 package com.metrolist.music.ui.screens.settings
 
+import android.text.format.Formatter
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -158,9 +161,25 @@ private fun UpdateBody(update: PulseReleases.Update) {
         when (val now = state) {
             is PulseUpdater.State.Downloading -> {
                 Spacer(Modifier.height(12.dp))
-                LinearProgressIndicator(progress = { now.progress }, modifier = Modifier.fillMaxWidth())
+                val size = now.update.release.apkSize
+                val progress = now.bytes.toFloat() / size
+                val context = LocalContext.current
+                if (now.bytes == 0L || now.bytes == size) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                } else {
+                    LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+                }
                 Spacer(Modifier.height(6.dp))
-                Text(stringResource(R.string.pulse_update_downloading, (now.progress * 100).toInt()), style = MaterialTheme.typography.bodySmall)
+                val label = when {
+                    now.bytes == size -> stringResource(R.string.pulse_update_verify)
+                    now.bytes > 0 -> stringResource(
+                        R.string.pulse_update_downloading, (progress * 100).toInt(),
+                        Formatter.formatShortFileSize(context, now.bytes), Formatter.formatShortFileSize(context, size),
+                    )
+                    now.fallback -> stringResource(R.string.pulse_update_fallback)
+                    else -> stringResource(R.string.pulse_update_connect)
+                }
+                Text(label, style = MaterialTheme.typography.bodySmall)
             }
             is PulseUpdater.State.Ready -> {
                 Spacer(Modifier.height(12.dp))
@@ -168,9 +187,17 @@ private fun UpdateBody(update: PulseReleases.Update) {
             }
             is PulseUpdater.State.Failed -> {
                 Spacer(Modifier.height(12.dp))
-                Text(stringResource(R.string.pulse_update_download_failed), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                Text(stringResource(now.message, now.status), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
             else -> {}
+        }
+        if (state is PulseUpdater.State.Failed || state is PulseUpdater.State.Downloading) {
+            val handler = LocalUriHandler.current
+            val context = LocalContext.current
+            TextButton(onClick = {
+                runCatching { handler.openUri(update.release.apk ?: update.release.page) }
+                    .onFailure { Toast.makeText(context, R.string.pulse_update_no_browser, Toast.LENGTH_SHORT).show() }
+            }) { Text(stringResource(R.string.pulse_update_browser)) }
         }
     }
 }

@@ -246,7 +246,7 @@ fun PulseApp(
         update?.takeIf { offer == null }?.let { found ->
             AlertDialog(
                 onDismissRequest = { update = null },
-                title = { Text("Pulse · build-${found.release.build}") },
+                title = { Text("Что нового в Pulse ${found.release.build}") },
                 text = {
                     Column {
                         if (found.notes.isNotEmpty()) {
@@ -257,8 +257,8 @@ fun PulseApp(
                         }
                     }
                 },
-                confirmButton = { TextButton(onClick = { DesktopUpdates.openPage(found); update = null }) { Text(Strings.recapOfferOpen) } },
-                dismissButton = { TextButton(onClick = { update = null }) { Text(Strings.recapOfferLater) } },
+                confirmButton = { TextButton(onClick = { DesktopUpdates.openPage(found); update = null }) { Text("Перейти к загрузке") } },
+                dismissButton = { TextButton(onClick = { update = null }) { Text("Позже") } },
             )
         }
         if (showAccount) {

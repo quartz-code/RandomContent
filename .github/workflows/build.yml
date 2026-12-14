@@ -88,7 +88,7 @@ jobs:
       - name: Prepare release notes
         run: |
           python3 .github/scripts/release_notes.py > dist/notes.txt
-          echo 'Android: Pulse.apk • Desktop: Windows (.msi, .zip), Linux (.deb, .rpm, .tar.gz)' >> dist/notes.txt
+          echo 'На Android откройте Pulse.apk. Для Windows выберите установщик .msi или архив .zip, для Linux — .deb, .rpm или .tar.gz.' >> dist/notes.txt
 
       - name: Publish release
         uses: softprops/action-gh-release@v2

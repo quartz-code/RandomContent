@@ -1493,31 +1493,42 @@
     <string name="app_corners_style">As the style</string>
     <string name="app_corners_round">Round</string>
     <string name="app_corners_sharp">Sharp</string>
-    <string name="pulse_updates">Updates</string>
-    <string name="pulse_updates_desc">New builds install right from the app</string>
-    <string name="pulse_updates_intro">Pulse checks GitHub for new builds. Choose Update to download and verify the APK, then confirm installation in Android.</string>
-    <string name="pulse_update_installed">Installed: build %1$d</string>
-    <string name="pulse_update_local">This build was made by hand, so it does not look for updates</string>
-    <string name="pulse_update_auto">Check when Pulse starts</string>
-    <string name="pulse_update_test">Test builds</string>
-    <string name="pulse_update_test_desc">Include preview releases. These may be less stable.</string>
-    <string name="pulse_update_check">Check now</string>
-    <string name="pulse_update_checking">Checking…</string>
-    <string name="pulse_update_latest">You have the latest build</string>
-    <string name="pulse_update_failed">Could not reach GitHub. Check the internet or VPN and try again.</string>
-    <string name="pulse_update_title">A new Pulse is out</string>
-    <string name="pulse_update_build">Build %1$d</string>
-    <string name="pulse_update_whats_new">What\'s new</string>
-    <string name="pulse_update_install">Update</string>
-    <string name="pulse_update_install_now">Install</string>
-    <string name="pulse_update_retry">Try again</string>
-    <string name="pulse_update_later">Later</string>
-    <string name="pulse_update_downloading">Downloading… %1$d%%</string>
-    <string name="pulse_update_ready">Downloaded. If the installer did not open, allow Pulse to install apps and tap Install.</string>
-    <string name="pulse_update_download_failed">The download failed. Try again.</string>
+    <string name="pulse_updates">Обновления</string>
+    <string name="pulse_updates_desc">Скачивание и установка новых версий Pulse</string>
+    <string name="pulse_updates_intro">Pulse проверит наличие новой версии на GitHub. После скачивания и проверки файла подтверди установку в Android.</string>
+    <string name="pulse_update_installed">Установлена сборка %1$d</string>
+    <string name="pulse_update_local">В локальной сборке проверка обновлений недоступна</string>
+    <string name="pulse_update_auto">Проверять при запуске Pulse</string>
+    <string name="pulse_update_test">Тестовые сборки</string>
+    <string name="pulse_update_test_desc">Получать ранние версии. Они могут работать нестабильно.</string>
+    <string name="pulse_update_check">Проверить обновления</string>
+    <string name="pulse_update_checking">Проверяем обновления…</string>
+    <string name="pulse_update_latest">Установлена последняя версия</string>
+    <string name="pulse_update_failed">Не удалось подключиться к GitHub. Проверь интернет и повтори попытку.</string>
+    <string name="pulse_update_title">Доступна новая версия Pulse</string>
+    <string name="pulse_update_build">Сборка %1$d</string>
+    <string name="pulse_update_whats_new">Что нового</string>
+    <string name="pulse_update_install">Скачать</string>
+    <string name="pulse_update_install_now">Установить</string>
+    <string name="pulse_update_retry">Повторить</string>
+    <string name="pulse_update_later">Позже</string>
+    <string name="pulse_update_connect">Подключаемся к GitHub…</string>
+    <string name="pulse_update_fallback">Пробуем запасную ссылку GitHub…</string>
+    <string name="pulse_update_downloading">%1$d%% · %2$s из %3$s</string>
+    <string name="pulse_update_verify">Проверяем целостность файла…</string>
+    <string name="pulse_update_ready">Файл проверен. Если установщик не открылся, разреши установку приложений из Pulse и нажми «Установить».</string>
+    <string name="pulse_update_download_failed">Не удалось скачать файл. Проверь подключение или открой ссылку в браузере.</string>
+    <string name="pulse_update_timeout">GitHub не ответил вовремя. Повтори попытку или открой ссылку в браузере.</string>
+    <string name="pulse_update_http">GitHub вернул ошибку %1$d. Попробуй скачать позже.</string>
+    <string name="pulse_update_space">Недостаточно места для обновления. Освободи память и повтори попытку.</string>
+    <string name="pulse_update_invalid">Файл скачался не полностью или не прошёл проверку. Скачай его заново.</string>
+    <string name="pulse_update_installer_error">Android не открыл установщик. Проверь разрешение на установку приложений из Pulse.</string>
+    <string name="pulse_update_browser">Скачать через браузер</string>
+    <string name="pulse_update_no_browser">Не удалось открыть браузер</string>
     <string-array name="pulse_release_notes">
-        <item>Check for updates in Pulse and choose whether to include preview builds.</item>
-        <item>On Windows and Linux, Pulse offers updates when the installer is ready.</item>
+        <item>Если загрузка обновления на Android не начинается или обрывается, Pulse автоматически пробует вторую ссылку GitHub.</item>
+        <item>Теперь видно, когда Pulse подключается, сколько уже скачано и когда идёт проверка файла. При ошибке можно повторить попытку или скачать APK через браузер.</item>
+        <item>В окне обновления на телефоне и компьютере теперь есть описание изменений на русском языке.</item>
     </string-array>
     <string-array name="replay_words" translatable="false">
         <item>NIGHT|Night shift|Listening time after 11 pm and before 5 am|Ночная смена|Доля музыки с 23 до 5 утра</item>
