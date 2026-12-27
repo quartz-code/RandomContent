@@ -71,7 +71,8 @@ class MyPulseViewModel @Inject constructor(
         private set
 
     fun loadMoods() {
-        if (moods != null) return
+        if (!moods.isNullOrEmpty()) return
+        moods = null
         viewModelScope.launch { moods = runCatching { pulse.moods() }.getOrDefault(emptyList()) }
     }
 
@@ -118,13 +119,14 @@ fun MyPulseScreen(viewModel: MyPulseViewModel = hiltViewModel()) {
 
     fun apply(chosen: PulseSettings) {
         if (chosen == settings) return
-        viewModel.save(chosen)
         // Already playing: start over with the new settings, so the change is heard now.
         if (pulsePlaying) {
             scope.launch {
                 viewModel.pulse.saveSettings(chosen)
                 start()
             }
+        } else {
+            viewModel.save(chosen)
         }
     }
 
@@ -157,26 +159,22 @@ fun MyPulseScreen(viewModel: MyPulseViewModel = hiltViewModel()) {
         // Blur exists from Android 12; before it the sharp artwork needs more shade to stay a background.
         artworkShade = if (android.os.Build.VERSION.SDK_INT >= 31) 0.55f else 0.78f,
         onListen = { if (pulsePlaying) playerConnection.togglePlayPause() else start() },
-        onLike = {
-            current?.let { playing ->
-                playerConnection.toggleLike()
-                scope.launch { viewModel.pulse.liked(playing.id) }
-            }
-        },
-        onDislike = {
-            current?.let { playing ->
-                scope.launch {
-                    viewModel.pulse.disliked(playing)
+        onLike = playerConnection::toggleLike,
+        onDislike = reject@{
+            val active = feed ?: return@reject
+            val playing = current ?: return@reject
+            scope.launch {
+                viewModel.pulse.disliked(active, playing) {
                     // Songs already queued by this artist or this song under another id go too.
                     val player = playerConnection.player
                     for (index in player.mediaItemCount - 1 downTo player.currentMediaItemIndex + 1) {
                         val queued = player.getMediaItemAt(index).metadata ?: continue
                         if (viewModel.pulse.unwanted(queued)) player.removeMediaItem(index)
                     }
-                    playerConnection.seekToNext()
+                    if (player.currentMediaItem?.mediaId == playing.id) playerConnection.seekToNext()
                 }
-                Toast.makeText(context, R.string.my_pulse_disliked, Toast.LENGTH_SHORT).show()
             }
+            Toast.makeText(context, R.string.my_pulse_disliked, Toast.LENGTH_SHORT).show()
         },
         onNext = playerConnection::seekToNext,
         onCharacter = { apply(settings.withCharacterNow(it, hour)) },

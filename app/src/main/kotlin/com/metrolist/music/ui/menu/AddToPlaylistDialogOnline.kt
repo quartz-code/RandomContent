@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
@@ -27,9 +26,9 @@ import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.TextUnitType
 import androidx.compose.ui.unit.dp
@@ -37,21 +36,18 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.SongItem
 import com.metrolist.music.LocalDatabase
-import com.metrolist.music.LocalDownloadUtil
+import com.metrolist.music.LocalSyncUtils
 import com.metrolist.music.R
 import com.metrolist.music.constants.AddToPlaylistPosition
-import com.metrolist.music.constants.AutoDownloadOnLikeKey
 import com.metrolist.music.constants.AddToPlaylistPositionKey
 import com.metrolist.music.constants.AddToPlaylistSortDescendingKey
 import com.metrolist.music.constants.AddToPlaylistSortTypeKey
 import com.metrolist.music.constants.ListThumbnailSize
 import com.metrolist.music.constants.PlaylistSortType
-import com.metrolist.music.db.entities.Playlist
 import com.metrolist.music.db.entities.Song
 import com.metrolist.music.models.ItemsPage
 import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.ui.component.CreatePlaylistDialog
-import com.metrolist.music.ui.component.DefaultDialog
 import com.metrolist.music.ui.component.ListDialog
 import com.metrolist.music.ui.component.ListItem
 import com.metrolist.music.ui.component.PlaylistListItem
@@ -104,9 +100,9 @@ fun AddToPlaylistDialogOnline(
     onSongChange: (String) -> Unit = {},
     viewModel: PlaylistsViewModel = hiltViewModel()
 ) {
+    val context = LocalContext.current
     val database = LocalDatabase.current
-    val downloadUtil = LocalDownloadUtil.current
-    val autoDownloadLiked by rememberPreference(AutoDownloadOnLikeKey, defaultValue = true)
+    val syncUtils = LocalSyncUtils.current
     val coroutineScope = rememberCoroutineScope()
     val viewStateMap = remember { mutableStateMapOf<String, ItemsPage?>() }
     val (addToPlaylistPosition) = rememberEnumPreference(
@@ -127,18 +123,7 @@ fun AddToPlaylistDialogOnline(
         mutableStateOf(false)
     }
 
-    var showDuplicateDialog by remember {
-        mutableStateOf(false)
-    }
-    var selectedPlaylist by remember {
-        mutableStateOf<Playlist?>(null)
-    }
-    val songIds by remember {
-        mutableStateOf<List<String>?>(null)
-    }
-    val duplicates by remember {
-        mutableStateOf(emptyList<String>())
-    }
+    var pending by remember { mutableStateOf<PlaylistAddition?>(null) }
     var playlistsContainingSong by remember {
         mutableStateOf<Set<String>>(emptySet())
     }
@@ -300,7 +285,6 @@ fun AddToPlaylistDialogOnline(
                     .clip(RoundedCornerShape(16.dp))
                     .background(rowBg)
                     .clickable {
-                        selectedPlaylist = playlist
                         coroutineScope.launch(Dispatchers.IO) {
                             onDismiss()
                             val songsTot = songs.count()
@@ -331,10 +315,10 @@ fun AddToPlaylistDialogOnline(
                                                                 withContext(Dispatchers.IO) {
                                                                     try {
                                                                         database.insert(firstSongMedia)
+                                                                        resolvedSongIds[index] = firstSong.id
                                                                     } catch (e: Exception) {
                                                                         Timber.tag("Exception").e(e.toString())
                                                                     }
-                                                                    resolvedSongIds[index] = firstSong.id
                                                                 }
                                                             }
                                                         }
@@ -351,11 +335,21 @@ fun AddToPlaylistDialogOnline(
                                     }
                                 }
                                 jobs.forEach { it.join() }
-                                database.addSongsToPlaylist(
-                                    playlist,
-                                    resolvedSongIds.filterNotNull().map { it to null },
-                                    prepend = addToPlaylistPosition.prepend,
-                                )
+                                val ids = resolvedSongIds.filterNotNull()
+                                val addition = database.preparePlaylistAddition(playlist, ids)
+                                if (addition == null) {
+                                    withContext(Dispatchers.Main) {
+                                        android.widget.Toast.makeText(context, R.string.no_results_found, android.widget.Toast.LENGTH_SHORT).show()
+                                    }
+                                } else if (addition.duplicateCount > 0) {
+                                    pending = addition
+                                } else {
+                                    database.addSongsToPlaylist(
+                                        playlist,
+                                        ids.map { it to null },
+                                        prepend = addToPlaylistPosition.prepend,
+                                    )
+                                }
                             } finally {
                                 withContext(Dispatchers.Main) {
                                     onProgressStart(false)
@@ -395,18 +389,7 @@ fun AddToPlaylistDialogOnline(
                                                             val firstSong = items.firstOrNull() as? SongItem
                                                             if (firstSong != null) {
                                                                 val firstSongMedia = firstSong.toMediaMetadata()
-                                                                val firstSongEnt = firstSong.toMediaMetadata().toSongEntity()
-                                                                withContext(Dispatchers.IO) {
-                                                                    try {
-                                                                        database.insert(firstSongMedia)
-                                                                        database.query {
-                                                                            update(firstSongEnt.toggleLike())
-                                                                        }
-                                                                        if (autoDownloadLiked) downloadUtil.download(firstSong.id)
-                                                                    } catch (e: Exception) {
-                                                                        Timber.tag("Exception").e(e.toString())
-                                                                    }
-                                                                }
+                                                                syncUtils.setSongsLiked(listOf(firstSongMedia), true)
                                                             }
                                                         }
                                                     }
@@ -460,66 +443,16 @@ fun AddToPlaylistDialogOnline(
         )
     }
 
-    // duplicate songs warning
-    if (showDuplicateDialog) {
-        DefaultDialog(
-            title = { Text(stringResource(R.string.duplicates)) },
-            buttons = {
-                TextButton(
-                    onClick = {
-                        showDuplicateDialog = false
-                        coroutineScope.launch {
-                            database.addSongsToPlaylist(
-                                selectedPlaylist!!,
-                                songIds!!.filter {
-                                    !duplicates.contains(it)
-                                }.map { it to null },
-                                prepend = addToPlaylistPosition.prepend,
-                            )
-                            onDismiss()
-                        }
-                    }
-                ) {
-                    Text(stringResource(R.string.skip_duplicates))
-                }
-
-                TextButton(
-                    onClick = {
-                        showDuplicateDialog = false
-                        coroutineScope.launch {
-                            database.addSongsToPlaylist(
-                                selectedPlaylist!!,
-                                songIds!!.map { it to null },
-                                prepend = addToPlaylistPosition.prepend,
-                            )
-                            onDismiss()
-                        }
-                    }
-                ) {
-                    Text(stringResource(R.string.add_anyway))
-                }
-
-                TextButton(
-                    onClick = {
-                        showDuplicateDialog = false
-                    }
-                ) {
-                    Text(stringResource(android.R.string.cancel))
-                }
-            },
-            onDismiss = {
-                showDuplicateDialog = false
+    pending?.let { addition ->
+        DuplicateSongsDialog(addition, onCancel = { pending = null }) { ids ->
+            pending = null
+            coroutineScope.launch {
+                database.addSongsToPlaylist(
+                    addition.playlist,
+                    ids.map { it to null },
+                    prepend = addToPlaylistPosition.prepend,
+                )
             }
-        ) {
-            Text(
-                text = if (duplicates.size == 1) {
-                    stringResource(R.string.duplicates_description_single)
-                } else {
-                    stringResource(R.string.duplicates_description_multiple, duplicates.size)
-                },
-                textAlign = TextAlign.Start,
-                modifier = Modifier.align(Alignment.Start)
-            )
         }
     }
 }

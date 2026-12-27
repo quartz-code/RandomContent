@@ -207,6 +207,7 @@ import com.metrolist.music.playback.queues.YouTubeQueue
 import com.metrolist.music.playback.queues.YouTubePlaylistQueue
 import com.metrolist.music.playback.queues.filterExplicit
 import com.metrolist.music.playback.queues.filterVideoSongs
+import com.metrolist.music.playback.queues.forQueueAddition
 import com.metrolist.music.constants.LoudnessLevel
 import com.metrolist.music.constants.LoudnessLevelKey
 import com.metrolist.music.utils.CoilBitmapLoader
@@ -478,6 +479,7 @@ class MusicService :
     private var scrobbleManager: ScrobbleManager? = null
 
     val automixItems = MutableStateFlow<List<MediaItem>>(emptyList())
+    private var automixJob: Job? = null
 
     // Tracks the original queue size to distinguish original items from auto-added ones
     private var originalQueueSize: Int = 0
@@ -1254,6 +1256,9 @@ class MusicService :
                 }.onSuccess { queue ->
                     runCatching {
                         automixItems.value = queue.items.map { it.toMediaItem() }
+                            .filterExplicit(dataStore.get(HideExplicitKey, false))
+                            .filterVideoSongs(dataStore.get(HideVideoSongsKey, false))
+                            .distinctBy { it.mediaId }
                     }.onFailure { error ->
                         Timber.tag(TAG).w(error, "Failed to restore automix queue")
                         automixFile.delete()
@@ -1761,30 +1766,39 @@ class MusicService :
         queue: Queue,
         playWhenReady: Boolean = true,
         restoringQueue: Boolean = false,
+        automixPlaylistId: String? = null,
     ) {
         if (taskCleared) return
         queueRequests.replace(restoringQueue)
+        myPulse.requesting(queue is PulseQueue)
         val generation = queueRequests.generation
         if (!playerInitialized.value) {
             Timber.tag(TAG).w("playQueue called before player initialization, queuing request")
             queueRequests.initial = scope.launch {
                 playerInitialized.first { it }
-                if (generation == queueRequests.generation) playQueue(queue, playWhenReady, restoringQueue)
+                if (generation == queueRequests.generation) playQueue(queue, playWhenReady, restoringQueue, automixPlaylistId)
             }
             return
         }
 
-        currentQueue = queue
-        // Pulse: something else plays now, so "My pulse" is no longer the one playing.
-        if (queue !is PulseQueue) myPulse.stopped()
-        queueTitle = null
-        val persistShuffleAcrossQueues = dataStore.get(PersistentShuffleAcrossQueuesKey, false)
-        if (!persistShuffleAcrossQueues && !restoringQueue) {
-            player.shuffleModeEnabled = false
+        if (!restoringQueue) clearAutomix()
+        val preload = queue.preloadItem?.takeUnless {
+            (it.explicit && dataStore.get(HideExplicitKey, false)) ||
+                (it.isVideoSong && dataStore.get(HideVideoSongsKey, false))
         }
-        originalQueueSize = 0
-        if (queue.preloadItem != null) {
-            player.setMediaItem(queue.preloadItem!!.toMediaItem())
+        fun activateQueue() {
+            queueRequests.page?.cancel()
+            currentQueue = queue
+            if (queue !is PulseQueue) myPulse.stopped()
+            queueTitle = null
+            originalQueueSize = 0
+            if (!restoringQueue && !dataStore.get(PersistentShuffleAcrossQueuesKey, false)) {
+                player.shuffleModeEnabled = false
+            }
+        }
+        if (preload != null) {
+            activateQueue()
+            player.setMediaItem(preload.toMediaItem())
             player.prepare()
             player.playWhenReady = playWhenReady
         }
@@ -1797,40 +1811,32 @@ class MusicService :
                         .filterVideoSongs(dataStore.get(HideVideoSongsKey, false))
                 }
             if (taskCleared || generation != queueRequests.generation) return@launch
-            if (queue.preloadItem != null && player.playbackState == STATE_IDLE) return@launch
-            if (initialStatus.title != null) {
-                queueTitle = initialStatus.title
-            }
+            if (preload != null && (player.playbackState == STATE_IDLE || player.currentMediaItem?.mediaId != preload.id)) return@launch
+            if (queue is PulseQueue) myPulse.ready(queue.feed, initialStatus.items.isNotEmpty())
             if (initialStatus.items.isEmpty()) return@launch
-            // Track original queue size for shuffle playlist first feature
+            if (preload == null) activateQueue()
+            queueTitle = initialStatus.title
             originalQueueSize = initialStatus.items.size
-            if (queue.preloadItem != null) {
-                player.addMediaItems(
-                    0,
-                    initialStatus.items.subList(0, initialStatus.mediaItemIndex),
-                )
-                player.addMediaItems(
-                    initialStatus.items.subList(
-                        initialStatus.mediaItemIndex + 1,
-                        initialStatus.items.size,
-                    ),
-                )
+            if (preload != null) {
+                val index = initialStatus.preloadIndex(preload.id)
+                if (index < 0) {
+                    player.addMediaItems(initialStatus.items)
+                    originalQueueSize++
+                } else {
+                    player.addMediaItems(0, initialStatus.items.subList(0, index))
+                    player.addMediaItems(initialStatus.items.drop(index + 1))
+                }
             } else {
                 player.setMediaItems(
                     initialStatus.items,
-                    if (initialStatus.mediaItemIndex >
-                        0
-                    ) {
-                        initialStatus.mediaItemIndex
-                    } else {
-                        0
-                    },
+                    initialStatus.mediaItemIndex.coerceIn(initialStatus.items.indices),
                     initialStatus.position,
                 )
                 player.prepare()
                 player.playWhenReady = playWhenReady
             }
 
+            automixPlaylistId?.takeIf { it.isNotBlank() }?.let(::getAutomix)
             if (player.shuffleModeEnabled) {
                 val shufflePlaylistFirst = dataStore.get(ShufflePlaylistFirstKey, false)
                 applyShuffleOrder(player.currentMediaItemIndex, player.mediaItemCount, shufflePlaylistFirst)
@@ -1840,6 +1846,8 @@ class MusicService :
 
     fun adoptQueue(queue: Queue, title: String? = null, initialQueueSize: Int = 0) {
         queueRequests.replace()
+        clearAutomix()
+        if (queue !is PulseQueue) myPulse.stopped()
         currentQueue = queue
         queueTitle = title
         originalQueueSize = initialQueueSize
@@ -1879,16 +1887,13 @@ class MusicService :
                     }
 
                 if (!stillCurrent()) return@launch
-                if (initialStatus.title != null) {
-                    queueTitle = initialStatus.title
-                }
-
                 val radioItems =
                     initialStatus.items.filter { item ->
                         item.mediaId != currentMediaId
                     }
 
                 if (radioItems.isNotEmpty()) {
+                    adoptQueue(radioQueue, initialStatus.title, currentIndex + 1 + radioItems.size)
                     val itemCount = player.mediaItemCount
 
                     if (itemCount > currentIndex + 1) {
@@ -1902,8 +1907,6 @@ class MusicService :
                     }
                 }
 
-                queueRequests.replace()
-                currentQueue = radioQueue
             } catch (e: Exception) {
                 if (e is CancellationException || !stillCurrent()) return@launch
                 try {
@@ -1926,6 +1929,7 @@ class MusicService :
                                     .filterVideoSongs(cachedHideVideoSongs)
 
                             if (radioItems.isNotEmpty()) {
+                                adoptQueue(EmptyQueue, initialQueueSize = currentIndex + 1 + radioItems.size)
                                 val itemCount = player.mediaItemCount
                                 if (itemCount > currentIndex + 1) {
                                     player.removeMediaItems(currentIndex + 1, itemCount)
@@ -1947,124 +1951,85 @@ class MusicService :
         }
     }
 
-    fun getAutomix(playlistId: String) {
-        if (dataStore.get(SimilarContent, true) &&
-            !(dataStore.get(DisableLoadMoreWhenRepeatAllKey, false) && player.repeatMode == REPEAT_MODE_ALL)
-        ) {
-            scope.launch(SilentHandler) {
-                try {
-                    YouTube
-                        .next(WatchEndpoint(playlistId = playlistId))
-                        .onSuccess { firstResult ->
-                            YouTube
-                                .next(WatchEndpoint(playlistId = firstResult.endpoint.playlistId))
-                                .onSuccess { secondResult ->
-                                    automixItems.value =
-                                        secondResult.items.map { song ->
-                                            song.toMediaItem()
-                                        }
-                                }.onFailure {
-                                    if (firstResult.items.isNotEmpty()) {
-                                        automixItems.value =
-                                            firstResult.items.map { song ->
-                                                song.toMediaItem()
-                                            }
-                                    }
-                                }
-                        }.onFailure {
-                            val currentSong = player.currentMetadata
-                            if (currentSong != null) {
-                                // Use simple videoId for better personalized recommendations
-                                YouTube
-                                    .next(
-                                        WatchEndpoint(
-                                            videoId = currentSong.id,
-                                        ),
-                                    ).onSuccess { radioResult ->
-                                        val filteredItems =
-                                            radioResult.items
-                                                .filter { it.id != currentSong.id }
-                                                .map { it.toMediaItem() }
-                                        if (filteredItems.isNotEmpty()) {
-                                            automixItems.value = filteredItems
-                                        }
-                                    }.onFailure {
-                                        YouTube
-                                            .next(WatchEndpoint(videoId = currentSong.id))
-                                            .getOrNull()
-                                            ?.relatedEndpoint
-                                            ?.let { relatedEndpoint ->
-                                                YouTube.related(relatedEndpoint).onSuccess { relatedPage ->
-                                                    val relatedItems =
-                                                        relatedPage.songs
-                                                            .filter { it.id != currentSong.id }
-                                                            .map { it.toMediaItem() }
-                                                    if (relatedItems.isNotEmpty()) {
-                                                        automixItems.value = relatedItems
-                                                    }
-                                                }
-                                            }
-                                    }
-                            }
-                        }
-                } catch (_: Exception) {
+    private fun getAutomix(playlistId: String) {
+        if (!dataStore.get(SimilarContent, true) ||
+            (dataStore.get(DisableLoadMoreWhenRepeatAllKey, false) && player.repeatMode == REPEAT_MODE_ALL)
+        ) return
+
+        automixJob = scope.launch(SilentHandler) {
+            val first = YouTube.next(WatchEndpoint(playlistId = playlistId)).getOrNull()
+            if (!isActive) return@launch
+            val songs = if (first != null) {
+                first.endpoint.playlistId?.let { id ->
+                    YouTube.next(WatchEndpoint(playlistId = id)).getOrNull()?.items?.takeIf { it.isNotEmpty() }
+                } ?: first.items
+            } else {
+                val id = player.currentMetadata?.id ?: return@launch
+                val radio = YouTube.next(WatchEndpoint(videoId = id)).getOrNull() ?: return@launch
+                radio.items.filter { it.id != id }.ifEmpty {
+                    radio.relatedEndpoint?.let { YouTube.related(it).getOrNull()?.songs }.orEmpty()
                 }
             }
+            if (!isActive) return@launch
+            val queued = (0 until player.mediaItemCount).mapTo(hashSetOf()) { player.getMediaItemAt(it).mediaId }
+            automixItems.value = songs.filter { it.id !in queued }
+                .map { it.toMediaItem() }
+                .filterExplicit(cachedHideExplicit)
+                .filterVideoSongs(cachedHideVideoSongs)
+                .distinctBy { it.mediaId }
         }
     }
 
-    fun addToQueueAutomix(
-        item: MediaItem,
-        position: Int,
-    ) {
-        automixItems.value =
-            automixItems.value.toMutableList().apply {
-                removeAt(position)
-            }
-        addToQueue(listOf(item))
+    private fun takeAutomix(item: MediaItem): Boolean {
+        val current = automixItems.value
+        if (item !in current) return false
+        automixItems.value = current - item
+        return true
     }
 
-    fun playNextAutomix(
-        item: MediaItem,
-        position: Int,
-    ) {
-        automixItems.value =
-            automixItems.value.toMutableList().apply {
-                removeAt(position)
-            }
-        playNext(listOf(item))
+    fun addToQueueAutomix(item: MediaItem) {
+        if (takeAutomix(item)) addToQueue(listOf(item))
+    }
+
+    fun playNextAutomix(item: MediaItem) {
+        if (takeAutomix(item)) playNext(listOf(item))
     }
 
     fun clearAutomix() {
+        automixJob?.cancel()
+        automixJob = null
         automixItems.value = emptyList()
     }
 
-    fun playNext(items: List<MediaItem>) {
-        // If queue is empty or player is idle, play immediately instead
-        if (player.mediaItemCount == 0 || player.playbackState == STATE_IDLE) {
+    private fun prepareQueueAddition(requested: List<MediaItem>, replace: Boolean = false): List<MediaItem> {
+        val preventDuplicates = dataStore.get(PreventDuplicateTracksInQueueKey, false)
+        val items = requested.forQueueAddition(
+            cachedHideExplicit,
+            cachedHideVideoSongs,
+            preventDuplicates,
+            if (replace) null else player.currentMediaItem?.mediaId,
+        )
+        if (preventDuplicates && !replace && items.isNotEmpty()) {
+            val ids = items.mapTo(hashSetOf()) { it.mediaId }
+            for (index in player.mediaItemCount - 1 downTo 0) {
+                if (player.getMediaItemAt(index).mediaId in ids) player.removeMediaItem(index)
+            }
+        }
+        return items
+    }
+
+    fun playNext(requested: List<MediaItem>) {
+        val replace = player.mediaItemCount == 0 || player.playbackState == STATE_IDLE
+        val items = prepareQueueAddition(requested, replace)
+        if (items.isEmpty()) return
+        if (replace) {
+            adoptQueue(EmptyQueue, initialQueueSize = items.size)
             player.setMediaItems(items)
             player.prepare()
             if (castConnectionHandler?.isCasting?.value != true) {
                 player.play()
             }
             return
-        }
-
-        if (dataStore.get(PreventDuplicateTracksInQueueKey, false)) {
-            val itemIds = items.map { it.mediaId }.toSet()
-            val indicesToRemove = mutableListOf<Int>()
-            val currentIndex = player.currentMediaItemIndex
-
-            for (i in 0 until player.mediaItemCount) {
-                if (i != currentIndex && player.getMediaItemAt(i).mediaId in itemIds) {
-                    indicesToRemove.add(i)
-                }
-            }
-
-            // Remove from highest index to lowest to maintain index stability
-            indicesToRemove.sortedDescending().forEach { index ->
-                player.removeMediaItem(index)
-            }
         }
 
         val insertIndex = player.currentMediaItemIndex + 1
@@ -2102,8 +2067,6 @@ class MusicService :
                 }
                 prevList.reverse() // preserve original forward order
 
-                val existingOrder = (prevList + orderAfter).filter { it != currentIndex && it !in newIndices }
-
                 // Build new shuffle order: current -> newly inserted (in insertion order) -> rest
                 val nextBlock = (insertIndex until (insertIndex + items.size)).toList()
                 val finalOrder = IntArray(size)
@@ -2132,24 +2095,9 @@ class MusicService :
         }
     }
 
-    fun addToQueue(items: List<MediaItem>) {
-        if (dataStore.get(PreventDuplicateTracksInQueueKey, false)) {
-            val itemIds = items.map { it.mediaId }.toSet()
-            val indicesToRemove = mutableListOf<Int>()
-            val currentIndex = player.currentMediaItemIndex
-
-            for (i in 0 until player.mediaItemCount) {
-                if (i != currentIndex && player.getMediaItemAt(i).mediaId in itemIds) {
-                    indicesToRemove.add(i)
-                }
-            }
-
-            // Remove from highest index to lowest to maintain index stability
-            indicesToRemove.sortedDescending().forEach { index ->
-                player.removeMediaItem(index)
-            }
-        }
-
+    fun addToQueue(requested: List<MediaItem>) {
+        val items = prepareQueueAddition(requested)
+        if (items.isEmpty()) return
         player.addMediaItems(items)
         if (player.shuffleModeEnabled) {
             val shufflePlaylistFirst = dataStore.get(ShufflePlaylistFirstKey, false)
@@ -2159,57 +2107,47 @@ class MusicService :
     }
 
     fun toggleLibrary() {
+        val metadata = player.currentMetadata ?: return
         scope.launch {
-            val songToToggle = currentSong.first()
-            songToToggle?.let {
-                val isInLibrary = it.song.inLibrary != null
-                val token = if (isInLibrary) it.song.libraryRemoveToken else it.song.libraryAddToken
-
-                token?.let { feedbackToken ->
-                    YouTube.feedback(listOf(feedbackToken))
-                }
-
-                database.query {
-                    update(it.song.toggleLibrary())
-                }
-                currentMediaMetadata.value = player.currentMetadata
-            }
+            val song = database.updateSelection(listOf(metadata)) {
+                it.toggleLibrary(syncToYouTube = false)
+            }.singleOrNull() ?: return@launch
+            YouTube.toggleSongLibrary(song.id, song.inLibrary != null)
         }
     }
 
     fun toggleLike() {
+        // The Room flow may still hold the previous track immediately after a skip.
+        val metadata = player.currentMetadata ?: return
+        val pulse = myPulse.feed.value
         scope.launch {
-            val songToToggle = currentSong.first()
-            songToToggle?.let { librarySong ->
-                val songEntity = librarySong.song
+            val song = database.updateSelection(listOf(metadata)) {
+                if (it.isEpisode) it.withLibraryMembership(it.inLibrary == null)
+                else it.toggleLike(syncToYouTube = false)
+            }.singleOrNull() ?: return@launch
 
-                // For podcast episodes, toggle save for later instead of like
-                if (songEntity.isEpisode) {
-                    toggleEpisodeSaveForLater(songEntity)
-                    return@let
-                }
+            val selected = if (song.isEpisode) song.inLibrary != null else song.liked
+            if (player.currentMediaItem?.mediaId == song.id) {
+                updateNotification(isLiked = selected)
+                updateWidgetUI(player.isPlaying, isLiked = selected)
+            }
+            if (song.isEpisode) {
+                val setVideoId = if (selected) null else database.getSetVideoId(song.id)?.setVideoId
+                syncUtils.saveEpisode(song.id, selected, setVideoId)
+                return@launch
+            }
 
-                val song = songEntity.toggleLike(syncToYouTube = false)
-
-                updateNotification(isLiked = song.liked)
-                updateWidgetUI(player.isPlaying, isLiked = song.liked)
-
-                database.query {
-                    update(song)
-                    syncUtils.likeSong(song)
-
-                    if (dataStore.get(AutoDownloadOnLikeKey, true) && song.liked) {
-                        downloadUtil.download(song.id)
-                    }
-                }
-                currentMediaMetadata.value = player.currentMetadata
+            syncUtils.likeSong(song)
+            if (song.liked && pulse != null) launch { myPulse.liked(pulse, song.id) }
+            if (song.liked && dataStore.get(AutoDownloadOnLikeKey, true)) {
+                withContext(Dispatchers.IO) { downloadUtil.download(song.id) }
             }
         }
     }
 
     fun addToTargetPlaylist() {
+        val metadata = player.currentMetadata ?: return
         scope.launch {
-            val currentSong = currentSong.first() ?: return@launch
             val targetPlaylistId = dataStore.get(AndroidAutoTargetPlaylistKey, MediaSessionConstants.TARGET_PLAYLIST_AUTO)
 
             if (targetPlaylistId == MediaSessionConstants.TARGET_PLAYLIST_AUTO) {
@@ -2230,37 +2168,16 @@ class MusicService :
                     dataStore
                         .get(AddToPlaylistPositionKey, AddToPlaylistPosition.BEGINNING.name)
                         .toEnum(AddToPlaylistPosition.BEGINNING)
-                database.addSongsToPlaylist(
-                    targetPlaylist,
-                    listOf(currentSong.id to null),
-                    prepend = addToPlaylistPosition.prepend,
-                )
+                database.withTransaction {
+                    insert(metadata)
+                    addSongsToPlaylist(
+                        targetPlaylist,
+                        listOf(metadata.id to null),
+                        prepend = addToPlaylistPosition.prepend,
+                    )
+                }
             }
         }
-    }
-
-    private suspend fun toggleEpisodeSaveForLater(songEntity: com.metrolist.music.db.entities.SongEntity) {
-        val isCurrentlySaved = songEntity.inLibrary != null
-        val shouldBeSaved = !isCurrentlySaved
-
-        updateNotification(isLiked = shouldBeSaved)
-        updateWidgetUI(player.isPlaying, isLiked = shouldBeSaved)
-
-        // Update database first (optimistic update)
-        // Also ensure isEpisode = true so it appears in saved episodes list
-        database.query {
-            update(
-                songEntity.copy(
-                    inLibrary = if (isCurrentlySaved) null else java.time.LocalDateTime.now(),
-                    isEpisode = true,
-                ),
-            )
-        }
-        currentMediaMetadata.value = player.currentMetadata
-
-        // Sync with YouTube (handles login check internally)
-        val setVideoId = if (isCurrentlySaved) database.getSetVideoId(songEntity.id)?.setVideoId else null
-        syncUtils.saveEpisode(songEntity.id, shouldBeSaved, setVideoId)
     }
 
     fun toggleStartRadio() {
@@ -2608,7 +2525,7 @@ class MusicService :
                             .filterExplicit(cachedHideExplicit)
                             .filterVideoSongs(cachedHideVideoSongs)
                     }
-                if (taskCleared || generation != queueRequests.generation) return@launch
+                if (taskCleared || generation != queueRequests.generation || source !== currentQueue) return@launch
                 if (player.playbackState != STATE_IDLE && mediaItems.isNotEmpty()) {
                     player.addMediaItems(mediaItems)
                     if (player.shuffleModeEnabled) {
@@ -4347,6 +4264,8 @@ class MusicService :
         waitingForNetworkConnection.value = false
         pausedDueToNetworkError = false
         queueRequests.replace()
+        clearAutomix()
+        myPulse.stopped()
         crossfadeJob?.cancel()
         crossfadeJob = null
         crossfadeMessage?.cancel()

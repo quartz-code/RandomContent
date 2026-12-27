@@ -68,7 +68,6 @@ import com.metrolist.music.constants.ListItemHeight
 import com.metrolist.music.constants.ListThumbnailSize
 import com.metrolist.music.constants.ThumbnailCornerRadius
 import com.metrolist.music.db.entities.SpeedDialItem
-import com.metrolist.music.db.entities.SongEntity
 import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.models.toMediaMetadata
@@ -247,20 +246,7 @@ fun YouTubeSongMenu(
                             syncUtils.saveEpisode(song.id, shouldBeSaved, setVideoId)
                         }
                     } else {
-                        // Regular song: toggle like
-                        database.transaction {
-                            librarySong.let { librarySong ->
-                                val s: SongEntity
-                                if (librarySong == null) {
-                                    insert(song.toMediaMetadata(), SongEntity::toggleLike)
-                                    s = song.toMediaMetadata().toSongEntity().let(SongEntity::toggleLike)
-                                } else {
-                                    s = librarySong.song.toggleLike()
-                                    update(s)
-                                }
-                                syncUtils.likeSong(s)
-                            }
-                        }
+                        syncUtils.setSongsLiked(listOf(song.toMediaMetadata()), !isFavorite)
                     }
                 },
             ) {

@@ -6,6 +6,7 @@
 package com.metrolist.music.ui.menu
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.widget.Toast
@@ -67,8 +68,8 @@ import com.metrolist.music.LocalPlayerConnection
 import com.metrolist.music.R
 import com.metrolist.music.constants.ListThumbnailSize
 import com.metrolist.music.constants.ThumbnailCornerRadius
-import com.metrolist.music.db.entities.PlaylistEntity
-import com.metrolist.music.db.entities.PlaylistSongMap
+import com.metrolist.music.db.MusicDatabase
+import com.metrolist.music.db.entities.Playlist
 import com.metrolist.music.db.entities.SpeedDialItem
 import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.models.MediaMetadata
@@ -92,9 +93,43 @@ import com.metrolist.music.utils.makeTimeString
 import com.metrolist.music.utils.saveToPublicDocuments
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+internal fun CoroutineScope.toggleOnlinePlaylistBookmark(
+    context: Context,
+    database: MusicDatabase,
+    playlist: PlaylistItem,
+    current: Playlist?,
+    songs: List<SongItem>,
+) {
+    val save = current?.playlist?.bookmarkedAt == null
+    launch(Dispatchers.IO) {
+        val metadata = if (save && (current?.songCount ?: 0) == 0) {
+            songs.ifEmpty {
+                YouTube.playlist(playlist.id).completed().getOrNull()?.songs ?: run {
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(context, R.string.error_unknown, Toast.LENGTH_SHORT).show()
+                    }
+                    return@launch
+                }
+            }.map { it.toMediaMetadata() }
+        } else {
+            emptyList()
+        }
+        if (!database.setOnlinePlaylistBookmark(playlist, save, metadata)) return@launch
+        if (playlist.isPodcast) {
+            YouTube.savePodcast(playlist.id, save).onFailure {
+                withContext(Dispatchers.Main) {
+                    val message = if (save) R.string.error_podcast_subscribe else R.string.error_podcast_unsubscribe
+                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                }
+            }
+        } else {
+            YouTube.likePlaylist(playlist.id, save)
+        }
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @SuppressLint("MutableCollectionMutableState")
@@ -106,6 +141,7 @@ fun YouTubePlaylistMenu(
     onDismiss: () -> Unit,
     selectAction: () -> Unit = {},
     canSelect: Boolean = false,
+    songsForSaving: List<SongItem> = songs,
 ) {
     val context = LocalContext.current
     val database = LocalDatabase.current
@@ -125,29 +161,18 @@ fun YouTubePlaylistMenu(
         mutableStateOf(mutableListOf<MediaMetadata>())
     }
 
+    suspend fun prepareSongs(): List<String> {
+        val metadata = songsForSaving.ifEmpty {
+            YouTube.playlist(playlist.id).completed().getOrNull()?.songs.orEmpty()
+        }.map { it.toMediaMetadata() }
+        database.withTransaction { metadata.forEach(::insert) }
+        return metadata.map { it.id }
+    }
+
     AddToPlaylistDialog(
         isVisible = showChoosePlaylistDialog,
-        onGetSong = {
-            val allSongs =
-                songs
-                    .ifEmpty {
-                        YouTube
-                            .playlist(playlist.id)
-                            .completed()
-                            .getOrNull()
-                            ?.songs
-                            .orEmpty()
-                    }.map {
-                        it.toMediaMetadata()
-                    }
-            database.withTransaction {
-                allSongs.forEach(::insert)
-            }
-            allSongs.map { it.id }
-        },
-        onGetSongIds = {
-            songs.map { it.id }
-        },
+        onGetSong = { prepareSongs() },
+        onGetSongIds = { songsForSaving.map { it.id } },
         onDismiss = { showChoosePlaylistDialog = false },
     )
 
@@ -157,68 +182,9 @@ fun YouTubePlaylistMenu(
             if (playlist.id != "LM" && !playlist.isEditable) {
                 IconButton(
                     onClick = {
-                        val isCurrentlySaved = dbPlaylist?.playlist?.bookmarkedAt != null
-                        if (dbPlaylist?.playlist == null) {
-                            database.transaction {
-                                val playlistEntity =
-                                    PlaylistEntity(
-                                        name = playlist.title,
-                                        browseId = playlist.id,
-                                        thumbnailUrl = playlist.thumbnail,
-                                        isEditable = playlist.isEditable,
-                                        remoteSongCount =
-                                            playlist.songCountText?.let {
-                                                Regex("""\d+""").find(it)?.value?.toIntOrNull()
-                                            },
-                                        playEndpointParams = playlist.playEndpoint?.params,
-                                        shuffleEndpointParams = playlist.shuffleEndpoint?.params,
-                                        radioEndpointParams = playlist.radioEndpoint?.params,
-                                    ).toggleLike()
-                                insert(playlistEntity)
-                            }
-                        } else {
-                            database.transaction {
-                                val currentPlaylist = dbPlaylist!!.playlist
-                                update(currentPlaylist, playlist)
-                                update(currentPlaylist.toggleLike())
-                            }
-                        }
-                        coroutineScope.launch(Dispatchers.IO) {
-                            if (!isCurrentlySaved) {
-                                val playlistFull = database.playlistByBrowseId(playlist.id).first()
-                                if (playlistFull != null) {
-                                    val songIds = songs
-                                        .ifEmpty {
-                                            YouTube
-                                                .playlist(playlist.id)
-                                                .completed()
-                                                .getOrNull()
-                                                ?.songs
-                                                .orEmpty()
-                                        }.map { it.toMediaMetadata() }
-                                        .onEach { database.transaction { insert(it) } }
-                                        .map { it.id to it.setVideoId }
-                                    database.addSongsToPlaylist(playlistFull, songIds)
-                                }
-                            }
-                            if (playlist.isPodcast) {
-                                YouTube
-                                    .savePodcast(playlist.id, !isCurrentlySaved)
-                                    .onSuccess {
-                                        timber.log.Timber.d("[PODCAST_SAVE] savePodcast API success for ${playlist.id}")
-                                    }.onFailure { e ->
-                                        timber.log.Timber.e(e, "[PODCAST_SAVE] savePodcast API failed for ${playlist.id}")
-                                        withContext(Dispatchers.Main) {
-                                            android.widget.Toast
-                                                .makeText(
-                                                    context,
-                                                    if (isCurrentlySaved) R.string.error_podcast_unsubscribe else R.string.error_podcast_subscribe,
-                                                    android.widget.Toast.LENGTH_SHORT,
-                                                ).show()
-                                        }
-                                    }
-                            }
-                        }
+                        coroutineScope.toggleOnlinePlaylistBookmark(
+                            context, database, playlist, dbPlaylist, songsForSaving,
+                        )
                     },
                 ) {
                     Icon(
@@ -314,24 +280,7 @@ fun YouTubePlaylistMenu(
 
     ImportPlaylistDialog(
         isVisible = showImportPlaylistDialog,
-        onGetSong = {
-            val allSongs =
-                songs
-                    .ifEmpty {
-                        YouTube
-                            .playlist(playlist.id)
-                            .completed()
-                            .getOrNull()
-                            ?.songs
-                            .orEmpty()
-                    }.map {
-                        it.toMediaMetadata()
-                    }
-            database.withTransaction {
-                allSongs.forEach(::insert)
-            }
-            allSongs.map { it.id }
-        },
+        onGetSong = { prepareSongs() },
         playlistTitle = playlist.title,
         onDismiss = { showImportPlaylistDialog = false },
     )

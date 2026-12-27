@@ -117,7 +117,6 @@ import com.metrolist.music.constants.PlaylistSongSortTypeKey
 import com.metrolist.music.constants.SwipeToRemoveSongKey
 import com.metrolist.music.db.entities.Playlist
 import com.metrolist.music.db.entities.PlaylistSong
-import com.metrolist.music.db.entities.PlaylistSongMap
 import com.metrolist.music.extensions.move
 import com.metrolist.music.extensions.toMediaItem
 import com.metrolist.music.playback.ExoDownloadService
@@ -248,15 +247,15 @@ fun LocalPlaylistScreen(
 
     val editable: Boolean = playlist?.playlist?.isEditable == true
 
-    LaunchedEffect(songs) {
+    LaunchedEffect(filteredSongs) {
         selection.fastForEachReversed { mapId ->
-            if (songs.find { it.map.id == mapId } == null) {
+            if (filteredSongs.none { it.map.id == mapId }) {
                 selection.remove(Integer.valueOf(mapId))
             }
         }
 
-        if (selectionAnchorMapId != null && songs.none { it.map.id == selectionAnchorMapId }) {
-            selectionAnchorMapId = songs.firstOrNull { it.map.id in selection }?.map?.id
+        if (selectionAnchorMapId != null && filteredSongs.none { it.map.id == selectionAnchorMapId }) {
+            selectionAnchorMapId = filteredSongs.firstOrNull { it.map.id in selection }?.map?.id
         }
     }
 
@@ -438,17 +437,20 @@ fun LocalPlaylistScreen(
     LaunchedEffect(reorderableState.isAnyItemDragging) {
         if (!reorderableState.isAnyItemDragging) {
             dragInfo?.let { (from, to) ->
-                viewModel.viewModelScope.launch(Dispatchers.IO) {
+                val source = songs.getOrNull(from)?.map
+                val target = songs.getOrNull(to)?.map
+                if (source != null && target != null && source.id != target.id) viewModel.viewModelScope.launch(Dispatchers.IO) {
                     database.withTransaction {
-                        move(viewModel.playlistId, from, to)
+                        move(viewModel.playlistId, source.position, target.position)
                     }
 
                     // Sync order with YT Music
                     val browseId = viewModel.playlist.value?.playlist?.browseId
                     if (browseId != null) {
                         val playlistSongMap = database.playlistSongMaps(viewModel.playlistId, 0)
-                        val setVideoId = playlistSongMap.getOrNull(to)?.setVideoId
-                        val successorSetVideoId = playlistSongMap.getOrNull(to + 1)?.setVideoId
+                        val index = playlistSongMap.indexOfFirst { it.id == source.id }
+                        val setVideoId = playlistSongMap.getOrNull(index)?.setVideoId
+                        val successorSetVideoId = playlistSongMap.getOrNull(index + 1)?.setVideoId
 
                         if (setVideoId != null) {
                             YouTube.moveSongPlaylist(
@@ -556,29 +558,6 @@ fun LocalPlaylistScreen(
                 ) {
                     val currentItem by rememberUpdatedState(song)
 
-                    fun deleteFromPlaylist() {
-                        // Capture values before deletion — DB entry will be gone afterwards
-                        val browseId = playlist?.playlist?.browseId
-                        val setVideoId = currentItem.map.setVideoId
-                        val songId = currentItem.map.songId
-                        val playlistId = currentItem.map.playlistId
-
-                        database.transaction {
-                            move(playlistId, currentItem.map.position, Int.MAX_VALUE)
-                            delete(currentItem.map.copy(position = Int.MAX_VALUE))
-                        }
-
-                        if (browseId != null) {
-                            syncUtils.scheduleRemoveFromPlaylist(
-                                browseId,
-                                songId,
-                                playlistId
-                            ) {
-                                setVideoId
-                            }
-                        }
-                    }
-
                     val swipeRemoveEnabled by rememberPreference(SwipeToRemoveSongKey, defaultValue = false)
                     val dismissBoxState =
                         rememberSwipeToDismissBoxState(
@@ -593,7 +572,7 @@ fun LocalPlaylistScreen(
                             )
                         ) {
                             processedDismiss = true
-                            deleteFromPlaylist()
+                            syncUtils.removePlaylistSongs(listOf(currentItem.map))
                         }
                         if (dv == SwipeToDismissBoxValue.Settled) {
                             processedDismiss = false
@@ -626,8 +605,7 @@ fun LocalPlaylistScreen(
                                             menuState.show {
                                                 SongMenu(
                                                     originalSong = song.song,
-                                                    playlistSong = song,
-                                                    playlistBrowseId = playlist?.playlist?.browseId,
+                                                    playlistSong = song.takeIf { editable },
                                                     onDismiss = menuState::dismiss,
                                                 )
                                             }
@@ -701,7 +679,7 @@ fun LocalPlaylistScreen(
                         )
                     }
 
-                    if (locked || inSelectMode || !swipeRemoveEnabled) {
+                    if (!editable || locked || inSelectMode || !swipeRemoveEnabled) {
                         Box(modifier = Modifier.animateItem()) {
                             content()
                         }
@@ -798,13 +776,13 @@ fun LocalPlaylistScreen(
             actions = {
                 if (inSelectMode) {
                     Checkbox(
-                        checked = selection.size == songs.size && selection.isNotEmpty(),
+                        checked = selection.size == filteredSongs.size && selection.isNotEmpty(),
                         onCheckedChange = {
-                            if (selection.size == songs.size) {
+                            if (selection.size == filteredSongs.size) {
                                 selection.clear()
                             } else {
                                 selection.clear()
-                                selection.addAll(songs.map { it.map.id })
+                                selection.addAll(filteredSongs.map { it.map.id })
                             }
                         },
                     )
@@ -812,15 +790,11 @@ fun LocalPlaylistScreen(
                         enabled = selection.isNotEmpty(),
                         onClick = {
                             menuState.show {
+                                val selectedIds = selection.toSet()
+                                val selected = filteredSongs.filter { it.map.id in selectedIds }
                                 SelectionSongMenu(
-                                    songSelection =
-                                        selection.mapNotNull { mapId ->
-                                            songs.find { it.map.id == mapId }?.song
-                                        },
-                                    songPosition =
-                                        selection.mapNotNull { mapId ->
-                                            songs.find { it.map.id == mapId }?.map
-                                        },
+                                    songSelection = selected.map { it.song },
+                                    songPosition = if (editable) selected.map { it.map } else emptyList(),
                                     onDismiss = menuState::dismiss,
                                     clearAction = onExitSelectionMode,
                                 )

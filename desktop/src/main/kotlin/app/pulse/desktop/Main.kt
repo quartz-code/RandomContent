@@ -81,7 +81,9 @@ import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.SongItem
 import com.metrolist.music.ui.player.PlayerTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -185,6 +187,11 @@ fun PulseApp(
     val songs = remember(controller, together) { Songs(controller, together) }
     val appScope = rememberCoroutineScope()
     val importer = remember { importer ?: ImportModel(appScope) }
+    LaunchedEffect(importer) {
+        importer.phase.collect {
+            if (it is ImportModel.Phase.Done && it.destination != ImportModel.Destination.Queue) library.refresh()
+        }
+    }
     val pulse = remember { pulse ?: DesktopPulse(appScope, controller, library) }
     val likedIds by library.likedIds.collectAsState()
     val account by Account.info.collectAsState()
@@ -301,6 +308,7 @@ private fun Library(songs: Songs, library: LibraryModel, importer: ImportModel, 
     var query by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<Track>?>(null) }
     var searching by remember { mutableStateOf(false) }
+    var searchJob by remember { mutableStateOf<Job?>(null) }
     var failed by remember { mutableStateOf(false) }
     // "My pulse" first: the computer opens on it, as on a fresh start nothing else is there yet.
     var tab by remember { mutableStateOf(TAB_PULSE) }
@@ -311,8 +319,10 @@ private fun Library(songs: Songs, library: LibraryModel, importer: ImportModel, 
         tab = TAB_SEARCH
         searching = true
         failed = false
-        scope.launch {
+        searchJob?.cancel()
+        searchJob = scope.launch {
             val found = YouTube.search(q, YouTube.SearchFilter.FILTER_SONG)
+            ensureActive()
             searching = false
             found.onSuccess { r -> results = r.items.filterIsInstance<SongItem>().map(Track::from) }
                 .onFailure { failed = true; results = emptyList() }
@@ -358,7 +368,6 @@ private fun Library(songs: Songs, library: LibraryModel, importer: ImportModel, 
                 tab == TAB_QUEUE -> QueueList(state, songs.controller)
                 tab == TAB_TOGETHER -> TogetherTab(songs.together)
                 tab == TAB_IMPORT -> ImportTab(importer, songs, library, onOpenLibrary = {
-                    library.refresh()
                     tab = TAB_MY_MUSIC
                 })
                 searching -> CircularProgressIndicator(Modifier.align(Alignment.Center))

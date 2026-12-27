@@ -66,7 +66,7 @@ fun LibraryTab(library: LibraryModel, songs: Songs, state: PlayerState, onSignIn
     val liked by library.liked.collectAsState()
     val playlists by library.playlists.collectAsState()
     val failed by library.failed.collectAsState()
-    var open by remember { mutableStateOf<LibraryModel.Playlist?>(null) }
+    var open by remember(account?.session) { mutableStateOf<LibraryModel.Playlist?>(null) }
     LaunchedEffect(account) { if (account != null && liked == null) library.refresh() }
 
     if (account == null) {
@@ -79,9 +79,14 @@ fun LibraryTab(library: LibraryModel, songs: Songs, state: PlayerState, onSignIn
     }
     val current = open
     if (current != null) {
-        val tracks by produceState<List<Track>?>(null, current.id, if (current.id == LIKED_ID) liked else null) {
-            value = if (current.id == LIKED_ID) liked else library.playlistTracks(current.id) ?: emptyList()
+        var retry by remember(current.id) { mutableStateOf(0) }
+        val result by produceState<Result<List<Track>>?>(null, current.id, retry) {
+            if (current.id != LIKED_ID) {
+                value = null
+                value = library.playlistTracks(current.id)
+            }
         }
+        val tracks = if (current.id == LIKED_ID) liked else result?.getOrNull()
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { open = null }) { Icon(painterResource(Res.drawable.arrow_back), Strings.back) }
@@ -98,6 +103,10 @@ fun LibraryTab(library: LibraryModel, songs: Songs, state: PlayerState, onSignIn
             Spacer(Modifier.height(8.dp))
             val list = tracks
             when {
+                result?.isFailure == true -> Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                    Text(Strings.libraryFailed, color = MaterialTheme.colorScheme.error)
+                    TextButton(onClick = { retry++ }) { Text(Strings.refresh) }
+                }
                 list == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 list.isEmpty() -> Hint(Strings.playlistEmpty)
                 else -> LazyColumn {

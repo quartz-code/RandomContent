@@ -30,6 +30,10 @@ interface Queue {
         fun filterVideoSongs(disableVideos: Boolean = false) =
             if (disableVideos) filterItems { it.metadata?.isVideoSong != true } else this
 
+        // The server can omit the preloaded song or return it at a different index.
+        fun preloadIndex(id: String): Int =
+            if (items.getOrNull(mediaItemIndex)?.mediaId == id) mediaItemIndex else items.indexOfFirst { it.mediaId == id }
+
         // Keeps mediaItemIndex on the same song; if that song is removed, starts at the next kept one.
         private fun filterItems(keep: (MediaItem) -> Boolean): Status {
             val filtered = items.filter(keep)
@@ -60,3 +64,14 @@ fun List<MediaItem>.filterVideoSongs(disableVideos: Boolean = false) =
     } else {
         this
     }
+
+internal fun List<MediaItem>.forQueueAddition(
+    hideExplicit: Boolean,
+    hideVideos: Boolean,
+    preventDuplicates: Boolean,
+    currentId: String?,
+): List<MediaItem> {
+    val allowed = filterExplicit(hideExplicit).filterVideoSongs(hideVideos)
+    if (!preventDuplicates) return allowed
+    return allowed.filterNot { it.mediaId == currentId }.distinctBy { it.mediaId }
+}

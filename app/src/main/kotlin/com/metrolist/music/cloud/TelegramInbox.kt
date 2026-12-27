@@ -326,10 +326,12 @@ class TelegramInbox @Inject constructor(
         val savedId = context.dataStore.get(TelegramInboxPlaylistKey, "")
         var playlist = savedId.takeIf { it.isNotBlank() }?.let { database.playlist(it).firstOrNull() }
         if (playlist == null) {
-            val entity = PlaylistEntity(name = PLAYLIST_NAME)
+            val entity = PlaylistEntity.local(name = PLAYLIST_NAME)
             database.insert(entity)
             context.dataStore.edit { it[TelegramInboxPlaylistKey] = entity.id }
             playlist = database.playlist(entity.id).firstOrNull() ?: return
+        } else if (playlist.playlist.bookmarkedAt == null) {
+            database.update(playlist.playlist.withBookmark(true))
         }
         database.addSongsToPlaylist(playlist, songIds.map { it to null }, prepend = true)
     }

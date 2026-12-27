@@ -185,7 +185,7 @@ fun QueueMenu(
             IconButton(
                 onClick = {
                     coroutineScope.launch(Dispatchers.IO) {
-                        database.transaction {
+                        database.withTransaction {
                             if (librarySong == null) {
                                 insert(mediaMetadata)
                             }
@@ -225,12 +225,7 @@ fun QueueMenu(
                                     }
                                 }
                             } else {
-                                // Regular song: toggle like
-                                val s = songEntity.toggleLike()
-                                database.query {
-                                    update(s)
-                                }
-                                syncUtils.likeSong(s)
+                                syncUtils.setSongsLiked(listOf(mediaMetadata), !isFavorite)
                             }
                         }
                     }

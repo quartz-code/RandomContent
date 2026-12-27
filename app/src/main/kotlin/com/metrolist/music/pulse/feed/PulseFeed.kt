@@ -1,6 +1,9 @@
 package com.metrolist.music.pulse.feed
 
 import com.metrolist.innertube.models.SongItem
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlin.random.Random
@@ -82,15 +85,19 @@ data class PulseMemory(
 ) {
     val bannedArtists: Set<String> get() = artistStrikes.filterValues { it >= BAN_AFTER }.keys
 
-    fun dislike(song: SongItem): PulseMemory = copy(
-        dislikedSongs = (dislikedSongs - song.id + song.id).takeLast(MAX_SONGS),
-        dislikedKeys = PulseMixer.songKey(song).let { key -> (dislikedKeys - key + key).takeLast(MAX_SONGS) },
-        artistStrikes = song.artists.map { PulseMixer.artistKey(it.name) }.filter { it.isNotEmpty() }
-            .fold(artistStrikes) { strikes, key -> strikes + (key to (strikes[key] ?: 0) + 1) },
-    )
+    fun dislike(song: SongItem): PulseMemory {
+        val key = PulseMixer.songKey(song)
+        if (song.id in dislikedSongs || key in dislikedKeys) return this
+        return copy(
+            dislikedSongs = (dislikedSongs + song.id).takeLast(MAX_SONGS),
+            dislikedKeys = (dislikedKeys + key).takeLast(MAX_SONGS),
+            artistStrikes = song.artists.map { PulseMixer.artistKey(it.name) }.filter { it.isNotEmpty() }.distinct()
+                .fold(artistStrikes) { strikes, artist -> strikes + (artist to (strikes[artist] ?: 0) + 1) },
+        )
+    }
 
     fun played(songs: List<SongItem>): PulseMemory =
-        if (songs.isEmpty()) this else copy(recent = (recent + songs.map(PulseMixer::songKey)).distinct().takeLast(MAX_RECENT))
+        if (songs.isEmpty()) this else copy(recent = (recent + songs.map(PulseMixer::songKey)).asReversed().distinct().take(MAX_RECENT).reversed())
 
     fun toJson(): String = json.encodeToString(serializer(), this)
 
@@ -161,10 +168,11 @@ object PulseMixer {
         // [played] holds ids and [songKey]s alike.
         val ids = HashSet<String>()
         val keys = HashSet<String>()
-        val fresh = candidates.filter { song ->
-            if (song.id in played || !ids.add(song.id)) return@filter false
+        // Prefer the audio before deduplicating by title, even when its clip was offered first.
+        val fresh = candidates.sortedBy { it.isVideoSong }.filter { song ->
+            if (song.id in played || song.id in ids) return@filter false
             val key = songKey(song)
-            key !in played && acceptable(song, settings, known, memory, banned, key) && keys.add(key)
+            key !in played && acceptable(song, settings, known, memory, banned, key) && keys.add(key) && ids.add(song.id)
         }
         // Proper songs before videos and uploads, which radios mix in; each kept in the sources' order.
         val ordered = lightlyShuffled(fresh, random).sortedBy { if (it.isVideoSong) 1 else 0 }
@@ -184,7 +192,7 @@ object PulseMixer {
             for (song in queue) {
                 if (picked.size >= limit) return
                 if (song in picked) continue
-                val keys = song.artists.map { artistKey(it.name) }.ifEmpty { listOf("") }
+                val keys = song.artists.map { artistKey(it.name) }.distinct()
                 if (strict && keys.any { it.isNotEmpty() && it in recent }) continue
                 if (keys.any { (perArtist[it] ?: 0) >= PER_ARTIST }) continue
                 val isKnown = song.id in known
@@ -261,6 +269,7 @@ class PulseFeed(
     private var known: Set<String> = emptySet()
     private var memory = PulseMemory()
     private val seeds = ArrayDeque<String>()
+    private val steeredBy = HashSet<String>()
     private val radios = HashMap<String, String?>()
     private val finishedRadios = HashSet<String>()
     private var mixContinuation: String? = null
@@ -275,47 +284,50 @@ class PulseFeed(
     /** Songs this pulse has given out, so a song in the player can be recognised as the pulse's. */
     val played: Set<String> get() = emitted
 
-    suspend fun next(limit: Int = BATCH): List<SongItem> {
+    suspend fun next(limit: Int = BATCH, allow: (SongItem) -> Boolean = { true }): List<SongItem> {
+        if (limit <= 0) return emptyList()
         start()
-        val out = mutableListOf<SongItem>()
-        var rounds = 0
-        while (out.size < limit && rounds < MAX_ROUNDS) {
-            rounds++
-            if (pool.size < limit * 2) pool += runCatching { fetch() }.getOrDefault(emptyList())
-            val played = emitted + emittedKeys
-            // What earlier pulses played stays away too, unless nothing else is on offer.
-            val lately = if (settings.character == PulseSettings.Character.FAVORITE) emptySet() else memory.recent.toSet()
-            val fresh = PulseMixer.pick(pool, settings, known, played + lately, memory, recentArtists.toList(), limit - out.size, random)
-            val any = if (fresh.isEmpty() && lately.isNotEmpty()) PulseMixer.pick(pool, settings, known, played, memory, recentArtists.toList(), limit - out.size, random) else fresh
-            // Lately played songs only when the last round still found nothing else.
-            val picked = if (fresh.isEmpty() && rounds == MAX_ROUNDS) any else fresh
-            // Nothing on offer fits (say, "Russian" while the seeds are all English): start over from
-            // what is popular where the listener is, once, rather than fall silent.
-            if (any.isEmpty() && !popularTried) {
+        pool.removeAll { !allow(it) }
+        val played = emitted + emittedKeys
+        val lately = if (settings.character == PulseSettings.Character.FAVORITE) emptySet() else memory.recent.toSet()
+        val avoid = played + lately
+        fun pick(exclude: Set<String>) = PulseMixer.pick(pool, settings, known, exclude, memory, recentArtists.toList(), limit, random)
+
+        // Quotas apply to the whole batch. A large pool may still lack eligible artists or unfamiliar songs.
+        var out = emptyList<SongItem>()
+        for (round in 0 until MAX_ROUNDS) {
+            if (round > 0 || pool.size < limit * 2) pool += attempt(emptyList()) { fetch() }.filter(allow)
+            out = pick(avoid)
+            if (out.isEmpty() && !popularTried) {
                 popularTried = true
-                val popular = runCatching { source.popularSongs() }.getOrDefault(emptyList())
-                    .filter { PulseMixer.acceptable(it, settings, known, memory) }
+                val popular = attempt(emptyList()) { source.popularSongs() }
+                    .filter { allow(it) && accepts(it) }
                 pool += popular
                 popular.take(SEEDS).forEach { seeds.addFirst(it.id) }
-                if (popular.isNotEmpty()) continue
+                if (popular.isNotEmpty()) out = pick(avoid)
             }
-            if (picked.isEmpty() && pool.isEmpty() && seeds.isEmpty() && mixFinished) break
-            for (song in picked) {
-                emitted += song.id
-                emittedKeys += PulseMixer.songKey(song)
-                song.artists.forEach { recentArtists.addLast(PulseMixer.artistKey(it.name)) }
-                while (recentArtists.size > 6) recentArtists.removeFirst()
-            }
-            // Dropping lately played songs too makes room for fresh ones from the next fetch.
-            pool.removeAll { song ->
-                val key = PulseMixer.songKey(song)
-                song.id in emitted || key in emittedKeys || key in lately || !PulseMixer.acceptable(song, settings, known, memory, key = key)
-            }
-            out += picked
+            if (out.size == limit || (seeds.isEmpty() && mixFinished)) break
         }
+        // An exhausted source may have returned the only playable song on its first page.
+        if (out.isEmpty() && lately.isNotEmpty()) out = pick(played)
+        for (song in out) {
+            emitted += song.id
+            emittedKeys += PulseMixer.songKey(song)
+            song.artists.forEach { recentArtists.addLast(PulseMixer.artistKey(it.name)) }
+            while (recentArtists.size > 6) recentArtists.removeFirst()
+        }
+        val remaining = HashSet<String>()
+        val banned = memory.bannedArtists
+        pool.removeAll { song ->
+            val key = PulseMixer.songKey(song)
+            song.id in emitted || key in emittedKeys || key in lately ||
+                !PulseMixer.acceptable(song, settings, known, memory, banned, key) || !remaining.add(song.id)
+        }
+        // Highly repetitive radios can supply hundreds of tracks by a single artist per batch.
+        if (pool.size > MAX_POOL) pool.subList(MAX_POOL, pool.size).clear()
         if (out.isNotEmpty()) {
             memory = memory.played(out)
-            runCatching { memoryStore.save(memory) }
+            attempt(Unit) { memoryStore.save(memory) }
         }
         // Wander: a song the pulse found becomes a seed too, so the stream drifts into new music
         // instead of circling the same few radios.
@@ -334,6 +346,11 @@ class PulseFeed(
         started = false
         seeds.clear()
         pool.clear()
+        radios.clear()
+        finishedRadios.clear()
+        mixContinuation = null
+        mixFinished = false
+        fetches = 0
         popularTried = false
     }
 
@@ -347,6 +364,7 @@ class PulseFeed(
 
     /** A like steers the pulse: the next songs come from around this one. */
     fun liked(songId: String) {
+        if (songId in memory.dislikedSongs || !steeredBy.add(songId)) return
         seeds.remove(songId)
         seeds.addFirst(songId)
     }
@@ -361,20 +379,33 @@ class PulseFeed(
         pool.removeAll { !PulseMixer.acceptable(it, settings, known, memory) }
     }
 
+    /** A cancelled queue must not fall through to a different source or record more history. */
+    private suspend inline fun <T> attempt(fallback: T, load: () -> T): T {
+        val result = try {
+            load()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            fallback
+        }
+        currentCoroutineContext().ensureActive()
+        return result
+    }
+
     private suspend fun start() {
         if (started) return
-        started = true
-        known = runCatching { library.knownIds() }.getOrDefault(emptySet())
-        memory = runCatching { memoryStore.load() }.getOrDefault(PulseMemory())
+        known = attempt(emptySet()) { library.knownIds() }
+        memory = attempt(PulseMemory()) { memoryStore.load() }
         val mood = settings.mood
         val first: List<String> = when {
-            mood != null -> runCatching { source.moodSongs(mood) }.getOrDefault(emptyList()).also { pool += it.shuffled(random) }.map { it.id }
-            settings.character == PulseSettings.Character.POPULAR -> runCatching { source.popularSongs() }.getOrDefault(emptyList()).also { pool += it; popularTried = true }.map { it.id }
-            else -> runCatching { library.seedIds() }.getOrDefault(emptyList())
+            mood != null -> attempt(emptyList()) { source.moodSongs(mood) }.also { pool += it.shuffled(random) }.map { it.id }
+            settings.character == PulseSettings.Character.POPULAR -> attempt(emptyList()) { source.popularSongs() }.also { pool += it; popularTried = true }.map { it.id }
+            else -> attempt(emptyList()) { library.seedIds() }
         }
         // Not always the same first radio: the top seeds, in a different order each time.
-        val top = first.take(SEEDS).shuffled(random)
+        val top = first.filterNot { it in memory.dislikedSongs || it in seeds }.take(SEEDS).shuffled(random)
         seeds.addAll(top)
+        started = true
     }
 
     private suspend fun fetch(): List<SongItem> {
@@ -403,6 +434,7 @@ class PulseFeed(
     companion object {
         const val BATCH = 12
         private const val MAX_ROUNDS = 6
+        private const val MAX_POOL = BATCH * MAX_ROUNDS
         private const val SEEDS = 12
         private const val MIX_EVERY = 3
     }

@@ -207,10 +207,10 @@ private fun Review(model: ImportModel, songs: Songs, library: LibraryModel) {
     val player by songs.controller.state.collectAsState()
     val saveFailed by model.saveFailed.collectAsState()
     var filter by remember { mutableStateOf(Filter.ALL) }
-    var playlistName by remember(list) { mutableStateOf(list?.title.orEmpty()) }
+    var playlistName by remember(list) { mutableStateOf(model.retryPlaylistName ?: list?.title.orEmpty()) }
     var fixing by remember { mutableStateOf<ImportModel.Row?>(null) }
     val counts = rows.groupingBy { it.status }.eachCount()
-    val chosen = rows.count { it.included && it.chosen != null }
+    val chosen = model.chosenSongs().size
     val shown = rows.filter {
         when (filter) {
             Filter.ALL -> true
@@ -238,8 +238,8 @@ private fun Review(model: ImportModel, songs: Songs, library: LibraryModel) {
         Column(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(Strings.chosenCount(chosen), modifier = Modifier.weight(1f))
-                TextButton(onClick = { model.setAllIncluded(true) }) { Text(Strings.selectAll) }
-                TextButton(onClick = { model.setAllIncluded(false) }) { Text(Strings.selectNone) }
+                TextButton(onClick = { model.setAllIncluded(true, shown) }) { Text(Strings.selectAll) }
+                TextButton(onClick = { model.setAllIncluded(false, shown) }) { Text(Strings.selectNone) }
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 FilledTonalButton(enabled = chosen > 0 && player.followingHost == null, onClick = {

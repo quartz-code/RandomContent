@@ -716,7 +716,7 @@ fun Queue(
                     itemsIndexed(
                         items = automix,
                         key = { _, it -> it.mediaId },
-                    ) { index, item ->
+                    ) { _, item ->
                         Row(
                             horizontalArrangement = Arrangement.Center,
                         ) {
@@ -726,10 +726,7 @@ fun Queue(
                                     if (!isListenTogetherGuest) {
                                         IconButton(
                                             onClick = {
-                                                playerConnection.service.playNextAutomix(
-                                                    item,
-                                                    index,
-                                                )
+                                                playerConnection.service.playNextAutomix(item)
                                             },
                                         ) {
                                             Icon(
@@ -739,10 +736,7 @@ fun Queue(
                                         }
                                         IconButton(
                                             onClick = {
-                                                playerConnection.service.addToQueueAutomix(
-                                                    item,
-                                                    index,
-                                                )
+                                                playerConnection.service.addToQueueAutomix(item)
                                             },
                                         ) {
                                             Icon(

@@ -24,6 +24,7 @@ data class Track(
     val durationSec: Int?,
     /** Who suggested it, in a Listen Together room. */
     val suggestedBy: String? = null,
+    val artistNames: List<String> = artists.split(", "),
 ) {
     /** YouTube Music thumbnails carry their size in the URL; the player wants a big one. */
     val artwork: String? get() = thumbnail?.let(::largeThumbnail)
@@ -35,6 +36,7 @@ data class Track(
             artists = song.artists.joinToString { it.name },
             thumbnail = song.thumbnail,
             durationSec = song.duration,
+            artistNames = song.artists.map { it.name },
         )
 
         internal fun largeThumbnail(url: String): String =
@@ -68,10 +70,15 @@ data class PlayerState(
  * download it, hand it to [AudioEngine], move on when it ends. The next song is downloaded in
  * the background, so changing songs is instant.
  */
-class PlayerController(private val scope: CoroutineScope, private val history: History? = null) : RoomPlayer {
+class PlayerController(
+    private val scope: CoroutineScope,
+    private val history: History? = null,
+    private val fetch: suspend (Track, (Float) -> Unit) -> File = ::fetchAudio,
+) : RoomPlayer {
     /** A queue that never ends ("My pulse"): asked for more songs as the queue runs low. */
     fun interface Stream {
         suspend fun more(): List<Track>
+        fun accepts(track: Track): Boolean = true
     }
 
     private val _stream = MutableStateFlow<Stream?>(null)
@@ -104,6 +111,8 @@ class PlayerController(private val scope: CoroutineScope, private val history: H
 
     private var closed = false
     private var generation = 0L
+    @Volatile internal var queueVersion = 0L
+        private set
     private val ticker = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
         while (isActive) {
             val playing = engine.isPlaying
@@ -119,8 +128,9 @@ class PlayerController(private val scope: CoroutineScope, private val history: H
     }
 
     @Synchronized
-    fun playQueue(tracks: List<Track>, start: Int, stream: Stream? = null) {
-        if (closed || tracks.isEmpty() || following) return
+    fun playQueue(tracks: List<Track>, start: Int, stream: Stream? = null, expectedVersion: Long? = null) {
+        if (closed || tracks.isEmpty() || following || expectedVersion != null && expectedVersion != queueVersion) return
+        queueVersion++
         failuresInRow = 0
         moreJob?.cancel()
         afterMore = null
@@ -132,16 +142,16 @@ class PlayerController(private val scope: CoroutineScope, private val history: H
 
     @Synchronized
     fun enqueue(track: Track) {
-        if (following) return
+        if (closed || following) return
         val wasEmpty = _state.value.queue.isEmpty()
         _state.update { it.copy(queue = it.queue + track) }
-        rebuildShuffle()
+        shuffleOrder = shuffleOrder + _state.value.queue.lastIndex
         if (wasEmpty) playAt(0)
     }
 
     @Synchronized
     override fun playNext(track: Track) {
-        if (following) return
+        if (closed || following) return
         val s = _state.value
         if (s.queue.isEmpty()) return enqueue(track)
         val insertAt = s.index + 1
@@ -156,14 +166,35 @@ class PlayerController(private val scope: CoroutineScope, private val history: H
     @Synchronized
     fun removeAt(position: Int) {
         val s = _state.value
-        if (following || position !in s.queue.indices || position == s.index) return
+        if (closed || following || position !in s.queue.indices || position == s.index) return
         _state.update { it.copy(queue = it.queue.filterIndexed { i, _ -> i != position }, index = if (position < it.index) it.index - 1 else it.index) }
-        rebuildShuffle()
+        shuffleOrder = shuffleOrder.filterNot { it == position }.map { if (it > position) it - 1 else it }
+    }
+
+    @Synchronized
+    internal fun cancelTopUp(source: Stream) {
+        if (source !== _stream.value) return
+        moreJob?.cancel()
+        afterMore = null
+    }
+
+    /** A rejection can arrive after a manual skip or a switch to an unrelated queue. */
+    @Synchronized
+    internal fun reject(source: Stream, track: Track) {
+        if (closed || following || source !== _stream.value) return
+        val s = _state.value
+        val ahead = if (s.shuffle) shuffleOrder.drop(shuffleOrder.indexOf(s.index) + 1) else s.queue.indices.drop(s.index + 1)
+        ahead.filterNot { source.accepts(s.queue[it]) }.sortedDescending().forEach(::removeAt)
+        if (s.current === track) {
+            if (neighbour(+1) == null) stopCurrent()
+            step(+1, userAction = true)
+        }
     }
 
     @Synchronized
     fun playAt(position: Int) {
-        if (following || position !in _state.value.queue.indices) return
+        if (closed || following || position !in _state.value.queue.indices) return
+        queueVersion++
         _state.update { it.copy(index = position, error = null) }
         startCurrent()
     }
@@ -262,12 +293,20 @@ class PlayerController(private val scope: CoroutineScope, private val history: H
 
     @Synchronized
     override fun follow(hostName: String?) {
+        if (hostName != null && !following) {
+            queueVersion++
+            moreJob?.cancel()
+            afterMore = null
+            _stream.value = null
+            if (_state.value.loading != null) stopCurrent()
+        }
         _state.update { it.copy(followingHost = hostName, shuffle = if (hostName != null) false else it.shuffle) }
         if (hostName != null) rebuildShuffle()
     }
 
     @Synchronized
     override fun roomLoad(track: Track, upcoming: List<Track>, onReady: () -> Unit, onFailed: () -> Unit) {
+        queueVersion++
         moreJob?.cancel()
         afterMore = null
         _stream.value = null
@@ -355,12 +394,13 @@ class PlayerController(private val scope: CoroutineScope, private val history: H
         if (then != null) afterMore = then
         if (moreJob?.isActive == true) return
         moreJob = scope.launch(Dispatchers.IO) {
-            val more = runCatching { source.more() }.getOrDefault(emptyList())
+            val batch = runCatching { source.more() }.getOrDefault(emptyList())
             synchronized(this@PlayerController) {
                 ensureActive()
                 if (closed || _stream.value !== source) return@launch
                 moreJob = null
                 val waiting = afterMore.also { afterMore = null }
+                val more = batch.filter(source::accepts)
                 if (more.isEmpty()) {
                     if (waiting != null) stopCurrent()
                     return@launch
@@ -378,7 +418,7 @@ class PlayerController(private val scope: CoroutineScope, private val history: H
         afterMore = null
         stopCurrent()
         val request = generation
-        if (_stream.value != null && _state.value.queue.size - _state.value.index <= STREAM_AHEAD) loadMore()
+        if (_stream.value != null && upcoming().size < STREAM_AHEAD) loadMore()
         _state.update { it.copy(durationMs = (track.durationSec ?: 0) * 1000L, loading = 0f, error = null) }
         loadJob = scope.launch(Dispatchers.IO) {
             val file = try {
@@ -440,15 +480,15 @@ class PlayerController(private val scope: CoroutineScope, private val history: H
         prefetchJob = scope.launch(Dispatchers.IO) { runCatching { fetch(next) {} } }
     }
 
-    private suspend fun fetch(track: Track, progress: (Float) -> Unit): File {
-        AudioDownloader.cached(track.videoId)?.let { return it }
-        val stream = StreamResolver.resolve(track.videoId)
-        return AudioDownloader.download(track.videoId, stream) { done, total ->
-            if (total != null && total > 0) progress((done.toFloat() / total).coerceIn(0f, 1f))
-        }
-    }
-
     private companion object {
+        suspend fun fetchAudio(track: Track, progress: (Float) -> Unit): File {
+            AudioDownloader.cached(track.videoId)?.let { return it }
+            val stream = StreamResolver.resolve(track.videoId)
+            return AudioDownloader.download(track.videoId, stream) { done, total ->
+                if (total != null && total > 0) progress((done.toFloat() / total).coerceIn(0f, 1f))
+            }
+        }
+
         /** Songs left in an endless queue when it asks for more. */
         const val STREAM_AHEAD = 4
     }

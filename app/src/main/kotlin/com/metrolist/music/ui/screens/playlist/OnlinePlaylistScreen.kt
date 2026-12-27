@@ -80,18 +80,17 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.metrolist.innertube.models.PlaylistItem
 import com.metrolist.innertube.models.SongItem
+import com.metrolist.innertube.models.filterExplicit
+import com.metrolist.innertube.models.filterVideoSongs
 import com.metrolist.music.LocalDatabase
 import com.metrolist.music.LocalListenTogetherManager
 import com.metrolist.music.LocalNavController
 import com.metrolist.music.LocalPlayerAwareWindowInsets
 import com.metrolist.music.LocalPlayerConnection
-import com.metrolist.music.LocalSyncUtils
 import com.metrolist.music.R
 import com.metrolist.music.constants.HideExplicitKey
+import com.metrolist.music.constants.HideVideoSongsKey
 import com.metrolist.music.db.entities.Playlist
-import com.metrolist.music.db.entities.PlaylistEntity
-import com.metrolist.music.db.entities.PlaylistSongMap
-import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.queues.YouTubePlaylistQueue
 import com.metrolist.music.ui.component.ExpandableText
 import com.metrolist.music.ui.component.IconButton
@@ -100,14 +99,14 @@ import com.metrolist.music.ui.component.YouTubeListItem
 import com.metrolist.music.ui.menu.YouTubePlaylistMenu
 import com.metrolist.music.ui.menu.YouTubeSelectionSongMenu
 import com.metrolist.music.ui.menu.YouTubeSongMenu
+import com.metrolist.music.ui.menu.toggleOnlinePlaylistBookmark
 import com.metrolist.music.ui.utils.backToMain
 import com.metrolist.music.ui.utils.resize
 import com.metrolist.music.utils.makeTimeString
 import com.metrolist.music.utils.rememberPreference
 import com.metrolist.music.viewmodels.OnlinePlaylistViewModel
+import com.metrolist.music.viewmodels.playlistRowId
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -116,7 +115,6 @@ fun OnlinePlaylistScreen(
     viewModel: OnlinePlaylistViewModel = hiltViewModel(),
 ) {
     val menuState = LocalMenuState.current
-    val database = LocalDatabase.current
     val haptic = LocalHapticFeedback.current
     val playerConnection = LocalPlayerConnection.current ?: return
     val listenTogetherManager = LocalListenTogetherManager.current
@@ -127,7 +125,7 @@ fun OnlinePlaylistScreen(
     val mediaMetadata by playerConnection.mediaMetadata.collectAsStateWithLifecycle()
 
     val playlist by viewModel.playlist.collectAsStateWithLifecycle()
-    val songs by viewModel.playlistSongs.collectAsStateWithLifecycle()
+    val allSongs by viewModel.playlistSongs.collectAsStateWithLifecycle()
     val dbPlaylist by viewModel.dbPlaylist.collectAsStateWithLifecycle()
     val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
     val isLoadingMore by viewModel.isLoadingMore.collectAsStateWithLifecycle()
@@ -135,6 +133,10 @@ fun OnlinePlaylistScreen(
     val isPodcastPlaylist = viewModel.isPodcastPlaylist
 
     val hideExplicit by rememberPreference(key = HideExplicitKey, defaultValue = false)
+    val hideVideos by rememberPreference(key = HideVideoSongsKey, defaultValue = false)
+    val songs = remember(allSongs, hideExplicit, hideVideos) {
+        allSongs.filterExplicit(hideExplicit).filterVideoSongs(hideVideos)
+    }
 
     val lazyListState = rememberLazyListState()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -157,27 +159,27 @@ fun OnlinePlaylistScreen(
     var inSelectMode by remember { mutableStateOf(false) }
     val selection =
         remember {
-            mutableStateListOf<String>()
+            mutableStateListOf<Pair<String, String?>>()
         }
-    var selectionAnchorSongId by remember { mutableStateOf<String?>(null) }
+    var selectionAnchorRow by remember { mutableStateOf<Pair<String, String?>?>(null) }
     val onExitSelectionMode = {
         inSelectMode = false
         selection.clear()
-        selectionAnchorSongId = null
+        selectionAnchorRow = null
     }
 
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(isSearching) { if (isSearching) focusRequester.requestFocus() }
 
     LaunchedEffect(filteredSongs) {
-        selection.fastForEachReversed { songId ->
-            if (filteredSongs.find { it.second.id == songId } == null) {
-                selection.remove(songId)
+        selection.fastForEachReversed { row ->
+            if (filteredSongs.find { it.second.playlistRowId == row } == null) {
+                selection.remove(row)
             }
         }
 
-        if (selectionAnchorSongId != null && filteredSongs.none { it.second.id == selectionAnchorSongId }) {
-            selectionAnchorSongId = filteredSongs.firstOrNull { it.second.id in selection }?.second?.id
+        if (selectionAnchorRow != null && filteredSongs.none { it.second.playlistRowId == selectionAnchorRow }) {
+            selectionAnchorRow = filteredSongs.firstOrNull { it.second.playlistRowId in selection }?.second?.playlistRowId
         }
     }
 
@@ -252,6 +254,7 @@ fun OnlinePlaylistScreen(
                             OnlinePlaylistHeader(
                                 playlist = playlist,
                                 songs = songs,
+                                allSongs = allSongs,
                                 dbPlaylist = dbPlaylist,
                                 coroutineScope = coroutineScope,
                                 continuation = viewModel.continuation,
@@ -262,27 +265,29 @@ fun OnlinePlaylistScreen(
                     }
 
                     itemsIndexed(filteredSongs) { index, (_, songItem) ->
+                        val current = mediaMetadata
+                        val active = current?.id == songItem.id &&
+                            (current.setVideoId == null || current.setVideoId == songItem.setVideoId)
                         val onCheckedChange: (Boolean) -> Unit = {
                             if (it) {
-                                selection.add(songItem.id)
+                                selection.add(songItem.playlistRowId)
                             } else {
-                                selection.remove(songItem.id)
+                                selection.remove(songItem.playlistRowId)
                             }
                         }
 
                         YouTubeListItem(
                             item = songItem,
-                            isActive = mediaMetadata?.id == songItem.id,
+                            isActive = active,
                             isPlaying = isPlaying,
-                            isSelected = inSelectMode && songItem.id in selection,
+                            isSelected = inSelectMode && songItem.playlistRowId in selection,
                             modifier =
                                 Modifier
                                     .combinedClickable(
-                                        enabled = !hideExplicit || !songItem.explicit,
                                         onClick = {
                                             if (inSelectMode) {
-                                                onCheckedChange(songItem.id !in selection)
-                                            } else if (songItem.id == mediaMetadata?.id) {
+                                                onCheckedChange(songItem.playlistRowId !in selection)
+                                            } else if (active) {
                                                 playerConnection.togglePlayPause()
                                             } else {
                                                 playerConnection.playQueue(
@@ -290,7 +295,7 @@ fun OnlinePlaylistScreen(
                                                         playlistId = playlist.id,
                                                         playlistTitle = playlist.title,
                                                         initialSongs = filteredSongs.map { it.second },
-                                                        initialContinuation = viewModel.continuation,
+                                                        initialContinuation = viewModel.continuation.takeIf { query.text.isEmpty() },
                                                         startIndex = index,
                                                     ),
                                                 )
@@ -301,22 +306,22 @@ fun OnlinePlaylistScreen(
                                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                                 inSelectMode = true
                                                 onCheckedChange(true)
-                                                selectionAnchorSongId = songItem.id
+                                                selectionAnchorRow = songItem.playlistRowId
                                             } else {
                                                 val anchorIndex =
-                                                    selectionAnchorSongId?.let { anchorSongId ->
-                                                        filteredSongs.indexOfFirst { it.second.id == anchorSongId }
+                                                    selectionAnchorRow?.let { anchorRow ->
+                                                        filteredSongs.indexOfFirst { it.second.playlistRowId == anchorRow }
                                                     } ?: -1
 
                                                 if (anchorIndex == -1) {
                                                     onCheckedChange(true)
-                                                    selectionAnchorSongId = songItem.id
+                                                    selectionAnchorRow = songItem.playlistRowId
                                                 } else {
                                                     val range = if (anchorIndex <= index) anchorIndex..index else index..anchorIndex
                                                     for (rangeIndex in range) {
-                                                        val rangeSongId = filteredSongs[rangeIndex].second.id
-                                                        if (rangeSongId !in selection) {
-                                                            selection.add(rangeSongId)
+                                                        val rangeRow = filteredSongs[rangeIndex].second.playlistRowId
+                                                        if (rangeRow !in selection) {
+                                                            selection.add(rangeRow)
                                                         }
                                                     }
                                                 }
@@ -326,7 +331,7 @@ fun OnlinePlaylistScreen(
                             trailingContent = {
                                 if (inSelectMode) {
                                     Checkbox(
-                                        checked = songItem.id in selection,
+                                        checked = songItem.playlistRowId in selection,
                                         onCheckedChange = onCheckedChange,
                                     )
                                 } else {
@@ -437,7 +442,7 @@ fun OnlinePlaylistScreen(
                                 selection.clear()
                             } else {
                                 selection.clear()
-                                selection.addAll(filteredSongs.map { it.second.id })
+                                selection.addAll(filteredSongs.map { it.second.playlistRowId })
                             }
                         },
                     )
@@ -448,7 +453,7 @@ fun OnlinePlaylistScreen(
                                 YouTubeSelectionSongMenu(
                                     songSelection =
                                         filteredSongs
-                                            .filter { it.second.id in selection }
+                                            .filter { it.second.playlistRowId in selection }
                                             .map { it.second },
                                     onDismiss = menuState::dismiss,
                                     clearAction = onExitSelectionMode,
@@ -485,19 +490,20 @@ fun OnlinePlaylistScreen(
 private fun OnlinePlaylistHeader(
     playlist: PlaylistItem,
     songs: List<SongItem>,
+    allSongs: List<SongItem>,
     dbPlaylist: Playlist?,
     coroutineScope: CoroutineScope,
     continuation: String?,
     isPodcastPlaylist: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     val navController = LocalNavController.current
     val playerConnection = LocalPlayerConnection.current ?: return
     val listenTogetherManager = LocalListenTogetherManager.current
     val isListenTogetherGuest = listenTogetherManager?.let { it.isInRoom && !it.isHost } ?: false
     val database = LocalDatabase.current
     val menuState = LocalMenuState.current
-    val syncUtils = LocalSyncUtils.current
 
     Column(
         modifier =
@@ -623,40 +629,9 @@ private fun OnlinePlaylistHeader(
             // Like Button - Smaller secondary button
             Surface(
                 onClick = {
-                    if (dbPlaylist != null) {
-                        database.transaction {
-                            val currentPlaylist = dbPlaylist.playlist
-                            update(currentPlaylist, playlist)
-                            update(currentPlaylist.toggleLike())
-                        }
-                    } else {
-                        coroutineScope.launch(Dispatchers.IO) {
-                            val playlistEntity =
-                                PlaylistEntity(
-                                    name = playlist.title,
-                                    browseId = playlist.id,
-                                    thumbnailUrl = playlist.thumbnail,
-                                    isEditable = playlist.isEditable,
-                                    remoteSongCount =
-                                        playlist.songCountText?.let {
-                                            Regex("""\d+""").find(it)?.value?.toIntOrNull()
-                                        },
-                                    playEndpointParams = playlist.playEndpoint?.params,
-                                    shuffleEndpointParams = playlist.shuffleEndpoint?.params,
-                                    radioEndpointParams = playlist.radioEndpoint?.params,
-                                ).toggleLike()
-                            val songMetadata = songs.map { it.toMediaMetadata() }
-                            database.withTransaction {
-                                insert(playlistEntity)
-                                songMetadata.onEach { insert(it) }
-                                val songIds = songMetadata.map { it.id to it.setVideoId }
-                                val createdPlaylist =
-                                    database.playlistBlocking(playlistEntity.id)
-                                        ?: throw IllegalStateException("Failed to create playlist")
-                                database.addSongsToPlaylist(createdPlaylist, songIds)
-                            }
-                        }
-                    }
+                    coroutineScope.toggleOnlinePlaylistBookmark(
+                        context, database, playlist, dbPlaylist, if (continuation == null) allSongs else emptyList(),
+                    )
                 },
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.surfaceVariant,
@@ -721,6 +696,7 @@ private fun OnlinePlaylistHeader(
                         YouTubePlaylistMenu(
                             playlist = playlist,
                             songs = songs,
+                            songsForSaving = if (continuation == null) allSongs else emptyList(),
                             coroutineScope = coroutineScope,
                             onDismiss = menuState::dismiss,
                         )

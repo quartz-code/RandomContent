@@ -5,21 +5,15 @@
 
 package com.metrolist.music.viewmodels
 
-import android.content.Context
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.PlaylistItem
 import com.metrolist.innertube.models.SongItem
-import com.metrolist.innertube.models.filterVideoSongs
-import com.metrolist.music.constants.HideVideoSongsKey
 import com.metrolist.music.db.MusicDatabase
-import com.metrolist.music.utils.dataStore
-import com.metrolist.music.utils.get
 import com.metrolist.music.utils.reportException
 import dagger.hilt.android.lifecycle.HiltViewModel
-import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,9 +28,10 @@ import com.metrolist.innertube.models.Artist
 import com.metrolist.innertube.models.Album
 import javax.inject.Inject
 
+internal val SongItem.playlistRowId get() = id to setVideoId
+
 @HiltViewModel
 class OnlinePlaylistViewModel @Inject constructor(
-    @ApplicationContext private val context: Context,
     savedStateHandle: SavedStateHandle,
     private val database: MusicDatabase
 ) : ViewModel() {
@@ -102,7 +97,7 @@ class OnlinePlaylistViewModel @Inject constructor(
                             shuffleEndpoint = null,
                             radioEndpoint = null,
                         )
-                        playlistSongs.value = applySongFilters(episodes)
+                        playlistSongs.value = episodes.distinctBy { it.id }
                         _isLoading.value = false
                     }.onFailure { throwable ->
                         _error.value = throwable.message ?: "Failed to load new episodes"
@@ -128,7 +123,7 @@ class OnlinePlaylistViewModel @Inject constructor(
                         shuffleEndpoint = null,
                         radioEndpoint = null,
                     )
-                    playlistSongs.value = applySongFilters(episodes)
+                    playlistSongs.value = episodes.distinctBy { it.id }
                     _isLoading.value = false
                 } else {
                     // Fall back to local saved episodes when API fails or returns empty
@@ -147,7 +142,7 @@ class OnlinePlaylistViewModel @Inject constructor(
         YouTube.playlist(playlistId)
             .onSuccess { playlistPage ->
                 playlist.value = playlistPage.playlist
-                playlistSongs.value = applySongFilters(playlistPage.songs)
+                playlistSongs.value = playlistPage.songs.distinctBy { it.playlistRowId }
                 continuation = playlistPage.songsContinuation
                 _isLoading.value = false
                 if (continuation != null) {
@@ -173,12 +168,12 @@ class OnlinePlaylistViewModel @Inject constructor(
                 SongItem(
                     id = song.song.id,
                     title = song.song.title,
-                    artists = song.artists.map { Artist(it.id, it.name) },
-                    album = song.album?.let { com.metrolist.innertube.models.Album(it.id, it.title) },
+                    artists = song.orderedArtists.map { Artist(name = it.name, id = it.id) },
+                    album = song.album?.let { Album(name = it.title, id = it.id) },
                     duration = song.song.duration,
                     thumbnail = song.song.thumbnailUrl ?: "",
                     explicit = song.song.explicit,
-                    endpoint = null,
+                    isEpisode = true,
                 )
             }
             timber.log.Timber.d("[SE_LOCAL] Converted to ${songItems.size} SongItems")
@@ -192,7 +187,7 @@ class OnlinePlaylistViewModel @Inject constructor(
                 shuffleEndpoint = null,
                 radioEndpoint = null,
             )
-            val filtered = applySongFilters(songItems)
+            val filtered = songItems.distinctBy { it.id }
             timber.log.Timber.d("[SE_LOCAL] After filter: ${filtered.size} episodes, setting playlistSongs")
             playlistSongs.value = filtered
             _isLoading.value = false
@@ -220,7 +215,7 @@ class OnlinePlaylistViewModel @Inject constructor(
                     .onSuccess { playlistContinuationPage ->
                         val currentSongs = playlistSongs.value.toMutableList()
                         currentSongs.addAll(playlistContinuationPage.songs)
-                        playlistSongs.value = applySongFilters(currentSongs)
+                        playlistSongs.value = currentSongs.distinctBy { it.playlistRowId }
                         currentProactiveToken = playlistContinuationPage.continuation
                         // Update the class-level continuation for manual loadMore if needed
                         this@OnlinePlaylistViewModel.continuation = currentProactiveToken 
@@ -246,7 +241,7 @@ class OnlinePlaylistViewModel @Inject constructor(
                 .onSuccess { playlistContinuationPage ->
                     val currentSongs = playlistSongs.value.toMutableList()
                     currentSongs.addAll(playlistContinuationPage.songs)
-                    playlistSongs.value = applySongFilters(currentSongs)
+                    playlistSongs.value = currentSongs.distinctBy { it.playlistRowId }
                     continuation = playlistContinuationPage.continuation
                 }.onFailure { throwable ->
                     reportException(throwable)
@@ -263,13 +258,6 @@ class OnlinePlaylistViewModel @Inject constructor(
     fun retry() {
         proactiveLoadJob?.cancel()
         fetchInitialPlaylistData() // This will also restart proactive loading if applicable
-    }
-
-    private fun applySongFilters(songs: List<SongItem>): List<SongItem> {
-        val hideVideoSongs = context.dataStore.get(HideVideoSongsKey, false)
-        return songs
-            .distinctBy { it.id }
-            .filterVideoSongs(hideVideoSongs)
     }
 
     override fun onCleared() {

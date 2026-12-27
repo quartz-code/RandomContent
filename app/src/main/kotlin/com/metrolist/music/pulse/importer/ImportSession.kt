@@ -163,7 +163,7 @@ class ImportSession @Inject constructor(
             var playlistId: String? = null
             when (destination) {
                 is Destination.NewPlaylist -> {
-                    val entity = PlaylistEntity(name = destination.name.ifBlank { _list.value?.title ?: "Импорт" })
+                    val entity = PlaylistEntity.local(name = destination.name.ifBlank { _list.value?.title ?: "Импорт" })
                     database.insert(entity)
                     playlistId = entity.id
                     database.playlist(entity.id).firstOrNull()?.let { playlist ->

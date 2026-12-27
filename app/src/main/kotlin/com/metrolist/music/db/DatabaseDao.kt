@@ -88,6 +88,23 @@ interface DatabaseDao {
     @Query("SELECT * FROM song WHERE inLibrary IS NOT NULL ORDER BY title")
     suspend fun librarySongEntitiesByNameAsc(): List<SongEntity>
 
+    @Query("SELECT * FROM song WHERE id IN (:songIds)")
+    fun selectedSongEntities(songIds: List<String>): Flow<List<SongEntity>>
+
+    // Queue and search metadata carry no local stats or download state.
+    @Transaction
+    suspend fun updateSelection(
+        songs: List<MediaMetadata>,
+        change: (SongEntity) -> SongEntity,
+    ): List<SongEntity> = songs.distinctBy { it.id }.mapNotNull { metadata ->
+        val existing = songEntity(metadata.id)
+        val current = existing ?: metadata.toSongEntity()
+        val changed = change(current)
+        if (changed == current) return@mapNotNull null
+        if (existing == null) insert(metadata) { changed } else update(changed)
+        changed
+    }
+
     @Query("SELECT * FROM song WHERE isUploaded = 1 ORDER BY title")
     suspend fun uploadedSongEntitiesByNameAsc(): List<SongEntity>
 
@@ -1189,6 +1206,46 @@ interface DatabaseDao {
     @Query("SELECT *, (SELECT COUNT(*) FROM playlist_song_map WHERE playlistId = playlist.id) AS songCount FROM playlist WHERE browseId = :browseId")
     fun playlistByBrowseId(browseId: String): Flow<Playlist?>
 
+    @Query("SELECT * FROM playlist WHERE browseId = :browseId LIMIT 1")
+    suspend fun playlistEntityByBrowseId(browseId: String): PlaylistEntity?
+
+    // A delayed library page must not reverse a bookmark changed while the request was in flight.
+    @Transaction
+    suspend fun applyPlaylistBookmarkSnapshot(beforeFetch: PlaylistEntity?, remote: PlaylistItem?): String? {
+        val browseId = remote?.id ?: beforeFetch?.browseId ?: return null
+        val current = playlistEntityByBrowseId(browseId)
+        if (current != beforeFetch) return null
+        if (remote == null) {
+            if (current != null) update(current.withBookmark(false))
+            return null
+        }
+        val entity = (current ?: PlaylistEntity(name = remote.title, browseId = browseId)).withBookmark(true)
+        if (current == null) insert(entity)
+        update(entity, remote)
+        return entity.id
+    }
+
+    // A second click can arrive before Compose has observed the first write.
+    @Transaction
+    suspend fun setOnlinePlaylistBookmark(
+        item: PlaylistItem,
+        saved: Boolean,
+        songs: List<MediaMetadata>,
+    ): Boolean {
+        val existing = playlistEntityByBrowseId(item.id)
+        if ((existing?.bookmarkedAt != null) == saved) return false
+        val entity = (existing ?: PlaylistEntity(name = item.title, browseId = item.id)).withBookmark(saved)
+        if (existing == null) insert(entity)
+        update(entity, item)
+
+        // Removing the bookmark leaves the local rows intact. Do not append them again.
+        if (saved && songs.isNotEmpty() && nextPlaylistSongPosition(entity.id) == 0) {
+            songs.forEach { insert(it) }
+            addSongsToPlaylist(Playlist(entity, 0, emptyList()), songs.map { it.id to it.setVideoId })
+        }
+        return true
+    }
+
     @Query("SELECT songId from playlist_song_map WHERE playlistId = :playlistId AND songId IN (:songIds)")
     suspend fun playlistDuplicates(
         playlistId: String,
@@ -1670,6 +1727,18 @@ interface DatabaseDao {
         fromPosition: Int,
         toPosition: Int,
     )
+
+    @Transaction
+    fun removePlaylistSongs(playlistId: String, rowIds: Set<Int>): List<PlaylistSongMap> {
+        val (removed, kept) = playlistSongMaps(playlistId, Int.MIN_VALUE).partition { it.id in rowIds }
+        if (removed.isEmpty()) return emptyList()
+        removed.forEach(::delete)
+        kept.forEachIndexed { index, row ->
+            if (row.position != index) update(row.copy(position = index))
+        }
+        updatePlaylistLastUpdated(playlistId)
+        return removed
+    }
 
     @Transaction
     @Query("DELETE FROM playlist_song_map WHERE playlistId = :playlistId")

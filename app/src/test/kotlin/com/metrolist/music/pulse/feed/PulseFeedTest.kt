@@ -2,6 +2,7 @@ package com.metrolist.music.pulse.feed
 
 import com.metrolist.innertube.models.Artist
 import com.metrolist.innertube.models.SongItem
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -56,6 +57,29 @@ class PulseFeedTest {
     }
 
     @Test
+    fun anEarlierVideoCannotHideTheMatchingAudio() {
+        val video = song("video", "A", "Same (Official Video)", video = true)
+        val audio = song("audio", "A", "Same")
+        assertEquals(listOf(audio), PulseMixer.pick(listOf(video, audio), PulseSettings(), emptySet(), emptySet(), none, emptyList(), 2))
+    }
+
+    @Test
+    fun oneRefusalCountsOncePerSongAndArtist() {
+        val track = song("one", "A").copy(artists = listOf(Artist("A", null), Artist("a ", null)))
+        val memory = none.dislike(track).dislike(track).dislike(track.copy(id = "clip"))
+        assertEquals(mapOf("a" to 1), memory.artistStrikes)
+        assertTrue(memory.bannedArtists.isEmpty())
+    }
+
+    @Test
+    fun replayingMovesASongToTheEndOfRecentHistory() {
+        val first = song("first")
+        val second = song("second")
+        val memory = none.played(listOf(first, second)).played(listOf(first))
+        assertEquals(listOf(second, first).map(PulseMixer::songKey), memory.recent)
+    }
+
+    @Test
     fun twoRefusalsBanAnArtist() {
         val memory = PulseMemory().dislike(song("1", "Spam")).dislike(song("2", "spam "))
         assertEquals(setOf("spam"), memory.bannedArtists)
@@ -92,6 +116,71 @@ class PulseFeedTest {
         override suspend fun save(memory: PulseMemory) { saved = memory }
     }
 
+    private fun fromPages(vararg pages: List<SongItem>, known: Set<String> = emptySet(), memory: PulseMemory = none): PulseFeed {
+        val source = object : PulseFeed.Source by FakeSource() {
+            override suspend fun radio(seedId: String, continuation: String?) = PulseFeed.Page(emptyList(), null)
+            override suspend fun personalMix(continuation: String?): PulseFeed.Page {
+                val index = continuation?.toInt() ?: 0
+                return PulseFeed.Page(pages[index], (index + 1).takeIf { it < pages.size }?.toString())
+            }
+            override suspend fun popularSongs() = emptyList<SongItem>()
+        }
+        return PulseFeed(source, FakeLibrary(emptyList(), known), FakeMemory().apply { saved = memory }, PulseSettings(), Random(7))
+    }
+
+    @Test
+    fun mixQuotaSurvivesAllRoundsOfOneBatch() = runBlocking {
+        val songs = (1..12).map { song("$it") }
+        val known = songs.map { it.id }.toSet()
+        val batch = fromPages(songs, known = known).next()
+        assertEquals(1, batch.size)
+    }
+
+    @Test
+    fun artistQuotaSurvivesAllRoundsOfOneBatch() = runBlocking {
+        val songs = (1..12).map { song("$it", "A") }
+        assertEquals(2, fromPages(songs).next().size)
+    }
+
+    @Test
+    fun aLargePoolOfOneArtistDoesNotHideTheNextPage() = runBlocking {
+        val oneArtist = (1..30).map { song("$it", "A") }
+        val others = (31..45).map { song("$it") }
+        val batch = fromPages(oneArtist, others).next()
+        assertEquals(12, batch.size)
+        assertTrue(batch.count { it.artists.first().name == "A" } <= 2)
+    }
+
+    @Test
+    fun hiddenVideosAndExplicitTracksNeverEnterThePlayedSet() = runBlocking {
+        val hidden = listOf(song("video", video = true), song("explicit").copy(explicit = true))
+        val allowed = song("clean")
+        val feed = fromPages(hidden, hidden, hidden, hidden, hidden, listOf(allowed))
+        assertEquals(listOf(allowed), feed.next { !it.explicit && !it.isVideoSong })
+        assertEquals(setOf(allowed.id), feed.played)
+        val empty = fromPages(hidden)
+        assertTrue(empty.next { !it.explicit && !it.isVideoSong }.isEmpty())
+        assertTrue(empty.played.isEmpty())
+    }
+
+    @Test
+    fun changingContentFiltersAppliesToUnplayedCandidatesInThePool() = runBlocking {
+        val songs = (1..30).map { song("$it").copy(explicit = true) }
+        val feed = fromPages(songs, listOf(song("clean")))
+        assertEquals(1, feed.next(1).size)
+        assertEquals(listOf("clean"), feed.next(1) { !it.explicit }.map { it.id })
+    }
+
+    @Test
+    fun recentSongsAreKeptAsALastResortAfterTheSourceEnds() = runBlocking {
+        val recent = listOf(song("recent"))
+        val memory = none.played(recent)
+        assertEquals(recent, fromPages(recent, memory = memory).next())
+        val fresh = listOf(song("fresh"))
+        assertEquals(fresh, fromPages(recent, fresh, memory = memory).next())
+        assertTrue(fromPages(recent, memory = memory.dislike(recent.single())).next().isEmpty())
+    }
+
     @Test
     fun theFeedNeverRunsDryOrRepeats() = runBlocking {
         val source = FakeSource()
@@ -109,7 +198,9 @@ class PulseFeedTest {
         val memory = FakeMemory()
         val feed = PulseFeed(source, FakeLibrary(listOf("seedA", "seedB")), memory, PulseSettings(character = PulseSettings.Character.FAVORITE), Random(7))
         val first = feed.next()
+        feed.liked("older")
         feed.liked("loved")
+        feed.liked("older")
         source.radioCalls.clear()
         feed.next(30)
         assertEquals("loved", source.radioCalls.first())
@@ -196,6 +287,30 @@ class PulseFeedTest {
         val after = feed.next()
         assertTrue(after.any { it.id.startsWith("mood") })
         assertTrue(after.none { song -> before.any { it.id == song.id } })
+    }
+
+    @Test
+    fun retuningCanRevisitAnExhaustedMixWithTheNewLanguage() = runBlocking {
+        val en = song("en")
+        val ru = song("ru", "Группа")
+        val feed = fromPages(listOf(en, ru))
+        feed.retune(PulseSettings(language = PulseSettings.Language.FOREIGN))
+        assertEquals(listOf(en), feed.next())
+        feed.retune(PulseSettings(language = PulseSettings.Language.RUSSIAN))
+        assertEquals(listOf(ru), feed.next())
+        assertEquals(setOf("en", "ru"), feed.played)
+    }
+
+    @Test
+    fun cancellingTheMixDoesNotStartThePopularFallback() = runBlocking {
+        val source = object : PulseFeed.Source by FakeSource() {
+            override suspend fun personalMix(continuation: String?): PulseFeed.Page = throw CancellationException()
+        }
+        val memory = FakeMemory()
+        val feed = PulseFeed(source, FakeLibrary(emptyList()), memory, PulseSettings())
+        assertTrue(runCatching { feed.next() }.exceptionOrNull() is CancellationException)
+        assertTrue(feed.played.isEmpty())
+        assertEquals(none, memory.saved)
     }
 
     @Test

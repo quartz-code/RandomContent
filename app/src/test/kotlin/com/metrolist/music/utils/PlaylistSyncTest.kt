@@ -97,6 +97,46 @@ class PlaylistSyncTest {
         SongItem(id = id, title = id, artists = emptyList(), thumbnail = "", setVideoId = setVideoId)
 
     @Test
+    fun `a late fetch cannot undo an edit even after its remote request finished`() {
+        val original = listOf(localMap("a", 0), localMap("b", 1))
+        assertEquals(true, playlistSnapshotIsCurrent(original, original, editing = false))
+        assertEquals(false, playlistSnapshotIsCurrent(original, original, editing = true))
+        assertEquals(false, playlistSnapshotIsCurrent(original, original.take(1), editing = false))
+        val readded = listOf(original.first(), original.last().copy(id = 3))
+        assertEquals(false, playlistSnapshotIsCurrent(original, readded, editing = false))
+    }
+
+    @Test
+    fun `bulk removal reserves retained and explicitly selected occurrences before lookup`() {
+        val targets = playlistRemovalTargets(
+            removed = listOf(localMap("x", 0), localMap("x", 1, "known"), localMap("x", 2)),
+            retained = listOf(localMap("x", 3, "keep")),
+            remote = listOf("pending1", "pending2", "keep", "known", "pending1").map { remoteSong("x", it) },
+        )
+        assertEquals(listOf("x" to "known", "x" to "pending1", "x" to "pending2"), targets)
+    }
+
+    @Test
+    fun `ambiguous duplicates are skipped without blocking other removals`() {
+        val targets = playlistRemovalTargets(
+            removed = listOf(localMap("x", 1), localMap("y", 2), localMap("z", 3, "confirmed")),
+            retained = listOf(localMap("x", 0)),
+            remote = listOf(remoteSong("x", "only"), remoteSong("y", "first"), remoteSong("y", "second")),
+        )
+        assertEquals(listOf("z" to "confirmed"), targets)
+    }
+
+    @Test
+    fun `duplicate saved identifiers are never sent twice`() {
+        val targets = playlistRemovalTargets(
+            removed = listOf(localMap("x", 0, "same"), localMap("x", 1, "same")),
+            retained = emptyList(),
+            remote = emptyList(),
+        )
+        assertEquals(listOf("x" to "same"), targets)
+    }
+
+    @Test
     fun `backfill fills null setVideoIds positionally`() {
         assertEquals(
             listOf(localMap("a", 0, "set-a")),

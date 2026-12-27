@@ -120,9 +120,13 @@ private fun ColumnScope.MusicPage(words: PulseWords, icons: PulseIcons, chosen: 
     when {
         moods == null -> CircularProgressIndicator(color = LocalPulseTint.current.first, strokeWidth = 2.dp, modifier = Modifier.size(24.dp))
         moods.isEmpty() -> Text(words.moodsUnavailable, fontSize = 13.sp, color = Color.White.copy(alpha = 0.6f))
-        else -> FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    }
+    // Keep an existing mood visible and removable even when the catalogue cannot be loaded.
+    val available = moods.orEmpty().ifEmpty { listOfNotNull(chosen.mood) }
+    if (available.isNotEmpty()) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Pill(null, words.moodAny, chosen.mood == null) { onChange(chosen.copy(mood = null)) }
-            moods.forEach { mood ->
+            available.forEach { mood ->
                 Pill(null, mood.title, chosen.mood.sameAs(mood)) { onChange(chosen.copy(mood = mood)) }
             }
         }
@@ -285,11 +289,12 @@ private fun ColumnScope.SchedulePage(words: PulseWords, icons: PulseIcons, chose
                     Pill(icons.characters[character], words.characters.getValue(character), slot.character == character) { change(slot.copy(character = character)) }
                 }
             }
-            if (!moods.isNullOrEmpty()) {
+            val available = moods.orEmpty().ifEmpty { listOfNotNull(slot.mood) }
+            if (available.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Pill(null, words.moodAsUsual, slot.mood == null) { change(slot.copy(mood = null)) }
-                    moods.forEach { mood ->
+                    available.forEach { mood ->
                         Pill(null, mood.title, slot.mood.sameAs(mood)) { change(slot.copy(mood = mood)) }
                     }
                 }

@@ -50,6 +50,8 @@ data class PlaylistEntity(
         const val MONTHLY_MOST_PLAYLIST_ID = "LP_MONTHLY_MOST"
 
         fun generatePlaylistId() = generateLocalId("LP")
+
+        fun local(name: String) = PlaylistEntity(name = name, bookmarkedAt = LocalDateTime.now())
     }
 
     val shareLink: String?
@@ -59,9 +61,11 @@ data class PlaylistEntity(
             else null
         }
 
-    fun localToggleLike() = copy(
-        bookmarkedAt = if (bookmarkedAt != null) null else LocalDateTime.now()
+    fun withBookmark(saved: Boolean) = copy(
+        bookmarkedAt = if (saved) bookmarkedAt ?: LocalDateTime.now() else null,
     )
+
+    fun localToggleLike() = withBookmark(bookmarkedAt == null)
 
     fun toggleLike() = localToggleLike().also {
         CoroutineScope(Dispatchers.IO).launch {

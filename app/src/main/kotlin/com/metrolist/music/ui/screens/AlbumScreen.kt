@@ -336,9 +336,9 @@ fun AlbumScreen(
                         Surface(
                             onClick = {
                                 if (!isListenTogetherGuest) {
-                                    playerConnection.service.getAutomix(playlistId)
                                     playerConnection.playQueue(
                                         LocalAlbumRadio(albumWithSongs),
+                                        automixPlaylistId = playlistId,
                                     )
                                 }
                             },
@@ -447,9 +447,9 @@ fun AlbumScreen(
                                             if (song.id == mediaMetadata?.id) {
                                                 playerConnection.togglePlayPause()
                                             } else {
-                                                playerConnection.service.getAutomix(playlistId)
                                                 playerConnection.playQueue(
-                                                    LocalAlbumRadio(albumWithSongs, startIndex = index),
+                                                    LocalAlbumRadio(albumWithSongs, startIndex = albumWithSongs.songs.indexOf(song)),
+                                                    automixPlaylistId = playlistId,
                                                 )
                                             }
                                         }

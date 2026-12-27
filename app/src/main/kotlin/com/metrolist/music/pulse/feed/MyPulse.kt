@@ -2,12 +2,13 @@ package com.metrolist.music.pulse.feed
 
 import android.content.Context
 import com.metrolist.innertube.YouTube
-import com.metrolist.innertube.models.Artist
 import com.metrolist.innertube.models.SongItem
-import com.metrolist.music.pulse.AccountLibrary
+import com.metrolist.music.constants.HideExplicitKey
+import com.metrolist.music.constants.HideVideoSongsKey
 import com.metrolist.music.constants.PulseFeedSettingsKey
 import com.metrolist.music.db.MusicDatabase
 import com.metrolist.music.models.MediaMetadata
+import com.metrolist.music.pulse.AccountLibrary
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.safeDataStoreEdit
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -58,9 +59,10 @@ class MyPulse @Inject constructor(
     private val _starting = MutableStateFlow(false)
     val starting: StateFlow<Boolean> = _starting.asStateFlow()
 
-    /** The pulse being started; another queue played meanwhile cancels it. */
-    @Volatile
-    private var pending: PulseFeed? = null
+    fun requesting(startPulse: Boolean) {
+        _starting.value = startPulse
+        _empty.value = false
+    }
 
     /** The pulse that played last, kept for a while after something else took the player. */
     @Volatile
@@ -74,32 +76,15 @@ class MyPulse @Inject constructor(
      * starting over from the same seeds; new settings start a new one.
      */
     suspend fun newFeed(): PulseFeed {
-        _empty.value = false
-        _starting.value = true
         val current = storedSettings().at(LocalTime.now().hour)
         val previous = last
         val resumable = previous != null && previous.settings == current.picking() &&
             System.currentTimeMillis() - lastStoppedAt < RESUME_WITHIN_MS
-        val feed = if (resumable) previous else PulseFeed(YouTubePulseSource(), DatabaseLibrary(), accountMemory(), current)
-        last = feed
-        return feed.also { pending = it }
+        return if (resumable) previous else PulseFeed(YouTubePulseSource(), DatabaseLibrary(), accountMemory(), current)
     }
 
-    /**
-     * The first songs of [feed]. Only with songs in hand is the pulse "the one playing": before,
-     * the player still plays what it played, and the page must not take that song for the pulse's.
-     * Empty when nothing came (no internet, VPN) or another queue started meanwhile.
-     */
-    suspend fun begin(feed: PulseFeed): List<SongItem> {
-        val batch = runCatching { next(feed) }.getOrDefault(emptyList())
-        val stillWanted = pending === feed
-        if (stillWanted) {
-            pending = null
-            _starting.value = false
-            if (batch.isEmpty()) _empty.value = true else _feed.value = feed
-        }
-        return if (stillWanted) batch else emptyList()
-    }
+    suspend fun begin(feed: PulseFeed): List<SongItem> =
+        runCatching { next(feed) }.getOrDefault(emptyList())
 
     /**
      * The pulse that played when the app was closed, back with the same songs in the player: it
@@ -110,9 +95,11 @@ class MyPulse @Inject constructor(
         return PulseFeed(YouTubePulseSource(), DatabaseLibrary(), accountMemory(), current).also { it.alreadyPlayed(songIds) }
     }
 
-    /** The restored pulse is in the player again: it is the one playing, unless a start came first. */
-    fun resumed(feed: PulseFeed) {
-        if (pending == null) {
+    /** Called on the player thread after the request generation and the filtered songs are checked. */
+    fun ready(feed: PulseFeed, hasSongs: Boolean) {
+        _starting.value = false
+        _empty.value = !hasSongs
+        if (hasSongs) {
             _feed.value = feed
             last = feed
         }
@@ -126,48 +113,44 @@ class MyPulse @Inject constructor(
     fun stopped() {
         if (_feed.value != null) lastStoppedAt = System.currentTimeMillis()
         _feed.value = null
-        if (pending != null) {
-            pending = null
-            _starting.value = false
-        }
+        requesting(false)
     }
-
-    /** Likes already passed on to the feed, so each steers it once. */
-    private val steeredBy = HashSet<String>()
 
     private suspend fun next(feed: PulseFeed, limit: Int = PulseFeed.BATCH): List<SongItem> =
         withContext(Dispatchers.IO) {
             lock.withLock {
+                val prefs = context.dataStore.data.first()
+                val hideExplicit = prefs[HideExplicitKey] == true
+                val hideVideos = prefs[HideVideoSongsKey] == true
+                feed.retune(PulseSettings.fromJson(prefs[PulseFeedSettingsKey]).at(LocalTime.now().hour))
                 // A heart pressed anywhere (player, notification) on one of the pulse's songs steers it.
                 runCatching { database.pulseRecentLikes(RECENT_LIKES) }.getOrDefault(emptyList())
-                    .filter { it in feed.played && steeredBy.add(it) }
+                    .asReversed()
+                    .filter { it in feed.played }
                     .forEach(feed::liked)
-                // The schedule: the morning gives way to the day while the pulse plays on.
-                feed.retune(storedSettings().at(LocalTime.now().hour))
-                feed.next(limit)
+                feed.next(limit) { (!hideExplicit || !it.explicit) && (!hideVideos || !it.isVideoSong) }
             }
         }
 
-    suspend fun liked(songId: String) {
-        val feed = _feed.value ?: return
-        lock.withLock { if (steeredBy.add(songId)) feed.liked(songId) }
+    suspend fun liked(feed: PulseFeed, songId: String) {
+        lock.withLock { if (feed === _feed.value) feed.liked(songId) }
     }
 
     /** "Not for me": remembered here and, signed in, told to YouTube Music too. */
-    suspend fun disliked(song: MediaMetadata) {
-        val item = SongItem(id = song.id, title = song.title, artists = song.artists.map { Artist(it.name, it.id) }, thumbnail = song.thumbnailUrl.orEmpty())
-        val feed = _feed.value ?: last
+    suspend fun disliked(feed: PulseFeed, song: MediaMetadata, onRecorded: () -> Unit) {
         withContext(Dispatchers.IO) {
-            if (feed != null) lock.withLock { feed.disliked(item) } else accountMemory().let { it.save(it.load().dislike(item)) }
-            YouTube.dislikeVideo(song.id)
+            lock.withLock { feed.disliked(song.toYTItem()) }
+        }
+        if (feed === _feed.value) onRecorded()
+        withContext(Dispatchers.IO) {
+            if (AccountLibrary.accountKey(context.dataStore.data.first()) != null) YouTube.dislikeVideo(song.id)
         }
     }
 
     /** Whether a song already queued should go after what was turned down; false outside a pulse. */
     fun unwanted(song: MediaMetadata): Boolean {
         val feed = _feed.value ?: return false
-        val item = SongItem(id = song.id, title = song.title, artists = song.artists.map { Artist(it.name, it.id) }, thumbnail = "")
-        return !feed.accepts(item)
+        return !feed.accepts(song.toYTItem())
     }
 
     /** YouTube Music's own moods and genres, in the app's language; empty when it does not answer. */

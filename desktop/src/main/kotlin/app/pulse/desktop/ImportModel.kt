@@ -36,6 +36,7 @@ class ImportModel(
 ) {
     /** What saving writes to; the YouTube Music account, or a fake in tests. */
     interface AccountWriter {
+        val session: Any? get() = this
         suspend fun createPlaylist(title: String): String
         suspend fun addToPlaylist(playlistId: String, videoId: String): Boolean
         suspend fun like(videoId: String): Boolean
@@ -78,6 +79,14 @@ class ImportModel(
     }
 
     private var job: Job? = null
+    // A retry of the same selection continues the existing playlist and skips accepted writes.
+    private class SaveAttempt(val owner: Any, val destination: Destination, val ids: List<String>) {
+        var playlistId: String? = null
+        val saved = mutableSetOf<String>()
+    }
+
+    private var attempt: SaveAttempt? = null
+    internal val retryPlaylistName: String? get() = (attempt?.destination as? Destination.NewPlaylist)?.name
     private val _list = MutableStateFlow<ImportedList?>(null)
     val list: StateFlow<ImportedList?> = _list.asStateFlow()
     private val _rows = MutableStateFlow<List<Row>>(emptyList())
@@ -117,6 +126,8 @@ class ImportModel(
 
     fun start(imported: ImportedList) {
         job?.cancel()
+        attempt = null
+        _saveFailed.value = false
         _list.value = imported
         _rows.value = imported.tracks.mapIndexed { i, t -> Row(i, t) }
         matchPending()
@@ -173,6 +184,7 @@ class ImportModel(
 
     fun reset() {
         job?.cancel()
+        attempt = null
         _saveFailed.value = false
         _list.value = null
         _rows.value = emptyList()
@@ -188,7 +200,12 @@ class ImportModel(
 
     fun setIncluded(index: Int, included: Boolean) = updateRow(index) { it.copy(included = included && it.chosen != null) }
 
-    fun setAllIncluded(included: Boolean) = _rows.update { rows -> rows.map { it.copy(included = included && it.chosen != null) } }
+    fun setAllIncluded(included: Boolean, visible: List<Row> = _rows.value) {
+        val indices = visible.mapTo(HashSet()) { it.index }
+        _rows.update { rows ->
+            rows.map { if (it.index in indices) it.copy(included = included && it.chosen != null) else it }
+        }
+    }
 
     fun choose(index: Int, song: SongItem) = updateRow(index) { it.copy(chosen = song, included = true, pickedByUser = true) }
 
@@ -203,47 +220,54 @@ class ImportModel(
 
     /** [Destination.Queue] is handled by the caller (it is the player's); this keeps the rest. */
     fun save(destination: Destination, alreadyLiked: Set<String> = emptySet()) {
+        if (_phase.value is Phase.Saving) return
         val chosen = chosenSongs()
         if (chosen.isEmpty()) return
         if (destination == Destination.Queue) {
             _phase.value = Phase.Done(chosen.size, destination)
             return
         }
+        val owner = account.session ?: return backToReview()
+        val ids = chosen.map { it.id }
+        val progress = attempt?.takeIf { it.owner === owner && it.destination == destination && it.ids == ids }
+            ?: SaveAttempt(owner, destination, ids).also { attempt = it }
         job?.cancel()
         _saveFailed.value = false
         _phase.value = Phase.Saving(0, chosen.size)
         job = scope.launch(Dispatchers.IO) {
-            var added = 0
-            when (destination) {
-                is Destination.NewPlaylist -> {
+            try {
+                if (owner !== account.session) return@launch backToReview()
+                if (destination is Destination.NewPlaylist && progress.playlistId == null) {
                     val name = destination.name.ifBlank { _list.value?.title ?: "Импорт" }
-                    val playlistId = runCatching { account.createPlaylist(name) }.getOrNull()
-                    if (playlistId == null) {
-                        backToReview()
-                        return@launch
-                    }
-                    chosen.forEachIndexed { i, song ->
-                        if (account.addToPlaylist(playlistId, song.id)) added++
-                        _phase.value = Phase.Saving(i + 1, chosen.size)
-                        delay(ADD_DELAY_MS)
-                    }
+                    progress.playlistId = account.createPlaylist(name)
                 }
-                Destination.Liked -> {
-                    // Oldest first, so the top of the source list ends up as the most recent like.
-                    chosen.asReversed().forEachIndexed { i, song ->
-                        if (song.id in alreadyLiked) {
-                            added++
-                        } else if (account.like(song.id)) {
-                            added++
-                            // YouTube rate-limits bursts of likes.
-                            delay(LIKE_DELAY_MS)
+                // Oldest first, so the top of the source list ends up as the most recent like.
+                val order = if (destination == Destination.Liked) ids.asReversed() else ids
+                order.forEachIndexed { i, id ->
+                    ensureActive()
+                    if (owner !== account.session) return@launch backToReview()
+                    if (id !in progress.saved) {
+                        val playlistId = progress.playlistId
+                        val accepted = when {
+                            playlistId != null -> account.addToPlaylist(playlistId, id)
+                            id in alreadyLiked -> true
+                            else -> account.like(id)
                         }
-                        _phase.value = Phase.Saving(i + 1, chosen.size)
+                        ensureActive()
+                        if (!accepted) return@launch backToReview()
+                        progress.saved += id
+                        if (playlistId != null) delay(ADD_DELAY_MS) else if (id !in alreadyLiked) delay(LIKE_DELAY_MS)
                     }
+                    _phase.value = Phase.Saving(i + 1, chosen.size)
                 }
-                Destination.Queue -> Unit
+                if (owner !== account.session) return@launch backToReview()
+                _phase.value = Phase.Done(progress.saved.size, destination)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                ensureActive()
+                backToReview()
             }
-            if (added == 0) backToReview() else _phase.value = Phase.Done(added, destination)
         }
     }
 
@@ -266,6 +290,7 @@ class ImportModel(
     }
 
     private object YouTubeAccountWriter : AccountWriter {
+        override val session get() = Account.info.value?.session
         override suspend fun createPlaylist(title: String): String = YouTube.createPlaylist(title)
         override suspend fun addToPlaylist(playlistId: String, videoId: String) = YouTube.addToPlaylist(playlistId, videoId).isSuccess
         override suspend fun like(videoId: String) = YouTube.likeVideo(videoId, true).isSuccess

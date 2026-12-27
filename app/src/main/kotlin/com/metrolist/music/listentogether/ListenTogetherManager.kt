@@ -21,6 +21,7 @@ import com.metrolist.music.models.MediaMetadata.Album
 import com.metrolist.music.models.MediaMetadata.Artist
 import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.PlayerConnection
+import com.metrolist.music.playback.queues.EmptyQueue
 import com.metrolist.music.playback.queues.YouTubeQueue
 import com.metrolist.music.utils.dataStore
 import com.metrolist.music.utils.getArtistSeparator
@@ -427,6 +428,9 @@ class ListenTogetherManager
                             stopQueueSyncObservation()
                             stopHeartbeat()
                             stopVolumeSyncObservation()
+                            if (newRole == RoomRole.GUEST) {
+                                playerConnection?.let { it.adoptRoomQueue(null, it.player.mediaItemCount) }
+                            }
                         }
                         updateGuestMuteState()
                     } catch (e: Exception) {
@@ -497,6 +501,7 @@ class ListenTogetherManager
                         isPlaying = event.state.isPlaying,
                         position = event.state.position,
                         queue = event.state.queue,
+                        queueTitle = "Listen Together",
                         effectiveAtServerTime = event.state.lastUpdate,
                         // bypassBuffer=false (default) for initial join buffer sync
                     )
@@ -817,6 +822,15 @@ class ListenTogetherManager
                 }
         }
 
+        // Guest queues are supplied by the host. A pending local radio or pulse must not refill them.
+        private fun PlayerConnection.adoptRoomQueue(title: String?, size: Int) {
+            if (isHost) {
+                if (title != null) service.queueTitle = title
+            } else {
+                service.adoptQueue(EmptyQueue, title ?: service.queueTitle ?: "Listen Together", size)
+            }
+        }
+
         private fun applyCanonicalUpcomingQueue(
             connection: PlayerConnection,
             queue: List<TrackInfo>,
@@ -853,15 +867,13 @@ class ListenTogetherManager
 
             connection.allowInternalSync = true
             try {
+                connection.adoptRoomQueue(queueTitle, currentIndex + 1 + mediaItems.size)
                 player.shuffleModeEnabled = false
                 if (player.mediaItemCount > currentIndex + 1) {
                     player.removeMediaItems(currentIndex + 1, player.mediaItemCount)
                 }
                 if (mediaItems.isNotEmpty()) {
                     player.addMediaItems(currentIndex + 1, mediaItems)
-                }
-                if (queueTitle != null) {
-                    connection.service.queueTitle = queueTitle
                 }
             } finally {
                 connection.allowInternalSync = false
@@ -1374,6 +1386,7 @@ class ListenTogetherManager
 
                             connection.allowInternalSync = true
                             try {
+                                connection.adoptRoomQueue(queueTitle, mediaItems.size)
                                 if (newIndex != -1) {
                                     player.setMediaItems(mediaItems, newIndex, currentPos)
                                 } else {
@@ -1403,12 +1416,6 @@ class ListenTogetherManager
 
                             if (wasPlaying && !player.isPlaying) {
                                 connection.play()
-                            }
-
-                            try {
-                                connection.service.queueTitle = queueTitle
-                            } catch (e: Exception) {
-                                Timber.tag(TAG).e(e, "Failed to set queue title during SYNC_QUEUE")
                             }
                         }
                     }
@@ -1505,21 +1512,20 @@ class ListenTogetherManager
                     if (playerConnection !== connection) return@launch
                     isSyncing = true
                     connection.allowInternalSync = true
-                    player.shuffleModeEnabled = false
-                    if (queue != null && queue.isNotEmpty()) {
-                        val mediaItems = queue.map { it.toMediaMetadata().toMediaItem() }
-                        player.setMediaItems(mediaItems)
-                    } else {
-                        player.clearMediaItems()
-                    }
-                    connection.pause()
                     try {
-                        connection.service.queueTitle = queueTitle
-                    } catch (e: Exception) {
-                        Timber.tag(TAG).e(e, "Failed to set queue title for empty state")
+                        connection.adoptRoomQueue(queueTitle, queue.orEmpty().size)
+                        player.shuffleModeEnabled = false
+                        if (!queue.isNullOrEmpty()) {
+                            val mediaItems = queue.map { it.toMediaMetadata().toMediaItem() }
+                            player.setMediaItems(mediaItems)
+                        } else {
+                            player.clearMediaItems()
+                        }
+                        connection.pause()
+                    } finally {
+                        connection.allowInternalSync = false
+                        isSyncing = false
                     }
-                    connection.allowInternalSync = false
-                    isSyncing = false
                 }
                 return
             }
@@ -1549,20 +1555,13 @@ class ListenTogetherManager
                         return@launch
                     }
 
-                    // Apply queue/media (same)
                     val mediaItems =
                         canonicalPlaybackQueue(currentTrack, queue.orEmpty())
                             .map { it.toMediaMetadata().toMediaItem() }
+                    connection.adoptRoomQueue(queueTitle, mediaItems.size)
                     player.setMediaItems(mediaItems, 0, initialPosition)
 
                     connection.seekTo(initialPosition)
-
-                    // Sync queue title
-                    try {
-                        connection.service.queueTitle = queueTitle ?: "Listen Together"
-                    } catch (e: Exception) {
-                        Timber.tag(TAG).e(e, "Failed to set queue title during applyPlaybackState")
-                    }
 
                     if (bypassBuffer) {
                         // Manual sync/reconnect: apply play/pause immediately, no buffer protocol

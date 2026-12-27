@@ -16,7 +16,7 @@ import java.io.File
  * The session is kept in a file only the user can read, like a browser keeps its cookies.
  */
 object Account {
-    data class Info(val name: String, val avatar: String?)
+    data class Info(val name: String, val avatar: String?, val session: Any = Any())
 
     private val file get() = File(AppDirs.data, "account.json")
     private val json = Json { ignoreUnknownKeys = true }
@@ -28,8 +28,11 @@ object Account {
     suspend fun restore() {
         val session = runCatching { json.decodeFromString(LoginTransfer.Session.serializer(), file.readText()) }.getOrNull() ?: return
         apply(session)
-        _info.value = Info(session.accountName, null)
-        YouTube.accountInfo().onSuccess { _info.value = Info(it.name, it.thumbnailUrl) }
+        val restored = Info(session.accountName, null)
+        _info.value = restored
+        YouTube.accountInfo().onSuccess {
+            _info.compareAndSet(restored, restored.copy(name = it.name, avatar = it.thumbnailUrl))
+        }
     }
 
     sealed interface Result {

@@ -40,6 +40,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.exoplayer.offline.Download
@@ -65,7 +66,22 @@ import com.metrolist.music.ui.component.NewActionGrid
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.time.LocalDateTime
+import kotlinx.coroutines.flow.combine
+
+@Composable
+internal fun selectionStatus(songs: List<MediaMetadata>): Pair<Boolean, Boolean>? {
+    val database = LocalDatabase.current
+    val status by remember(songs, database) {
+        val ids = songs.map { it.id }.distinct()
+        val batches = ids.chunked(500).map(database::selectedSongEntities)
+        combine(batches) { groups ->
+            val rows = groups.flatMap { it }
+            val complete = ids.isNotEmpty() && rows.size == ids.size
+            (complete && rows.all { it.liked }) to (complete && rows.all { it.inLibrary != null })
+        }
+    }.collectAsStateWithLifecycle(initialValue = null)
+    return status
+}
 
 @SuppressLint("MutableCollectionMutableState")
 @Composable
@@ -87,7 +103,7 @@ fun SelectionSongMenu(
     val listenTogetherManager = com.metrolist.music.LocalListenTogetherManager.current
     val isGuest = listenTogetherManager?.isInRoom == true && listenTogetherManager.isHost == false
 
-    val allInLibrary by remember {
+    val allInLibrary by remember(songSelection) {
         mutableStateOf(
             songSelection.all {
                 it.song.inLibrary != null
@@ -463,34 +479,8 @@ fun SelectionSongMenu(
                                     )
                                 },
                                 onClick = {
-                                    if (allInLibrary) {
-                                        database.query {
-                                            songSelection.forEach { song ->
-                                                inLibrary(song.id, null)
-                                            }
-                                        }
-                                        coroutineScope.launch {
-                                            // Use the new reliable method that fetches fresh tokens
-                                            songSelection.forEach { song ->
-                                                YouTube.toggleSongLibrary(song.id, false)
-                                            }
-                                        }
-                                    } else {
-                                        database.transaction {
-                                            songSelection.forEach { song ->
-                                                insert(song.toMediaMetadata())
-                                                inLibrary(song.id, LocalDateTime.now())
-                                            }
-                                        }
-                                        coroutineScope.launch {
-                                            // Use the new reliable method that fetches fresh tokens
-                                            songSelection
-                                                .filter { it.song.inLibrary == null }
-                                                .forEach { song ->
-                                                    YouTube.toggleSongLibrary(song.id, true)
-                                                }
-                                        }
-                                    }
+                                    syncUtils.setSongsInLibrary(songSelection.map { it.toMediaMetadata() }, !allInLibrary)
+                                    onDismiss()
                                 },
                             ),
                         )
@@ -594,17 +584,8 @@ fun SelectionSongMenu(
                                     )
                                 },
                                 onClick = {
-                                    val allLiked = songSelection.all { it.song.liked }
+                                    syncUtils.setSongsLiked(songSelection.map { it.toMediaMetadata() }, !allLiked)
                                     onDismiss()
-                                    database.query {
-                                        songSelection.forEach { song ->
-                                            if ((!allLiked && !song.song.liked) || allLiked) {
-                                                val s = song.song.toggleLike()
-                                                update(s)
-                                                syncUtils.likeSong(s)
-                                            }
-                                        }
-                                    }
                                 },
                             ),
                         )
@@ -620,14 +601,7 @@ fun SelectionSongMenu(
                                     },
                                     onClick = {
                                         onDismiss()
-                                        var i = 0
-                                        database.query {
-                                            songPosition.forEach { cur ->
-                                                move(cur.playlistId, cur.position - i, Int.MAX_VALUE)
-                                                delete(cur.copy(position = Int.MAX_VALUE))
-                                                i++
-                                            }
-                                        }
+                                        syncUtils.removePlaylistSongs(songPosition)
                                         clearAction()
                                     },
                                 ),
@@ -666,14 +640,12 @@ fun SelectionMediaMetadataMenu(
     val context = LocalContext.current
     val database = LocalDatabase.current
     val downloadUtil = LocalDownloadUtil.current
-    val coroutineScope = rememberCoroutineScope()
+    val syncUtils = LocalSyncUtils.current
     val playerConnection = LocalPlayerConnection.current ?: return
     val listenTogetherManager = com.metrolist.music.LocalListenTogetherManager.current
     val isGuest = listenTogetherManager?.isInRoom == true && listenTogetherManager.isHost == false
 
-    val allLiked by remember(songSelection) {
-        mutableStateOf(songSelection.isNotEmpty() && songSelection.all { it.liked })
-    }
+    val allLiked = selectionStatus(songSelection)?.first ?: return
 
     var showChoosePlaylistDialog by rememberSaveable {
         mutableStateOf(false)
@@ -890,7 +862,7 @@ fun SelectionMediaMetadataMenu(
                             Material3MenuItemData(
                                 title = {
                                     Text(
-                                        text = stringResource(R.string.like_all),
+                                        text = stringResource(if (allLiked) R.string.dislike_all else R.string.like_all),
                                     )
                                 },
                                 icon = {
@@ -903,17 +875,8 @@ fun SelectionMediaMetadataMenu(
                                     )
                                 },
                                 onClick = {
-                                    database.query {
-                                        if (allLiked) {
-                                            songSelection.forEach { song ->
-                                                update(song.toSongEntity().toggleLike())
-                                            }
-                                        } else {
-                                            songSelection.filter { !it.liked }.forEach { song ->
-                                                update(song.toSongEntity().toggleLike())
-                                            }
-                                        }
-                                    }
+                                    syncUtils.setSongsLiked(songSelection, !allLiked)
+                                    onDismiss()
                                 },
                             ),
                         )

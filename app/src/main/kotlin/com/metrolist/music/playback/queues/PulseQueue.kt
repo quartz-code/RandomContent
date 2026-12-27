@@ -20,10 +20,7 @@ class PulseQueue(
     override val preloadItem: MediaMetadata? = null
 
     override suspend fun getInitialStatus(): Queue.Status {
-        if (restored != null) {
-            pulse.resumed(feed)
-            return restored
-        }
+        if (restored != null) return restored
         return Queue.Status(title = title, items = pulse.begin(feed).map { it.toMediaItem() }, mediaItemIndex = 0)
     }
 

@@ -3,6 +3,7 @@ package app.pulse.desktop
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -10,6 +11,50 @@ import kotlin.test.assertEquals
 class PlayerControllerTest {
     private val songs = (1..8).map { Track("id$it", "Song $it", "Artist", null, 200) }
     private val pick = Track("pick", "Pick", "Friend", null, 200)
+
+    @Test
+    fun shuffleEditsKeepThePlayedPrefixAndPlayNext() = withController { c ->
+        c.playQueue(songs.take(5), 0)
+        c.toggleShuffle()
+        c.next()
+        val now = c.state.value.current
+        val rest = c.upcoming()
+        c.playNext(pick)
+        c.enqueue(songs.last())
+        assertEquals(listOf(pick) + rest + songs.last(), c.upcoming())
+        c.removeAt(c.state.value.queue.indexOf(rest.first()))
+        assertEquals(listOf(pick) + rest.drop(1) + songs.last(), c.upcoming())
+        c.removeAt(0)
+        assertEquals(now, c.state.value.current)
+        assertEquals(listOf(pick) + rest.drop(1) + songs.last(), c.upcoming())
+    }
+
+    @Test
+    fun joiningAnEmptyRoomStopsLocalLoadingAndTopUps() = withController { c ->
+        c.playQueue(songs.take(1), 0, PlayerController.Stream { awaitCancellation() })
+        c.follow("Host")
+        c.roomPause()
+        assertEquals(null, c.stream.value)
+        assertEquals(null, c.state.value.loading)
+        assertEquals(false, c.livePlaying)
+    }
+
+    @Test
+    fun lateRejectionDoesNotSkipAnotherSongOrEditAnotherQueue() = withController { c ->
+        val stream = object : PlayerController.Stream {
+            override suspend fun more(): List<Track> = emptyList()
+            override fun accepts(track: Track) = track != songs.last()
+        }
+        c.playQueue(songs, 0, stream)
+        c.next()
+        c.reject(stream, songs.first())
+        assertEquals(songs[1], c.state.value.current)
+        assertEquals(songs.drop(2).dropLast(1), c.upcoming())
+        c.playQueue(songs, 0)
+        c.reject(stream, songs.first())
+        assertEquals(songs.first(), c.state.value.current)
+        assertEquals(songs.drop(1), c.upcoming())
+    }
 
     @Test
     fun playNextIsNextEvenWhenShuffling() = withController { c ->
@@ -87,7 +132,7 @@ class PlayerControllerTest {
     private fun withController(block: (PlayerController) -> Unit) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
-            block(PlayerController(scope))
+            block(PlayerController(scope) { _, _ -> awaitCancellation() })
         } finally {
             scope.cancel()
         }

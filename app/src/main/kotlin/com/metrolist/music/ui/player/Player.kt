@@ -125,6 +125,7 @@ import com.metrolist.music.extensions.metadata
 import com.metrolist.music.extensions.togglePlayPause
 import com.metrolist.music.extensions.toggleRepeatMode
 import com.metrolist.music.listentogether.RoomRole
+import com.metrolist.music.playback.queues.EmptyQueue
 import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.ui.component.BottomSheet
 import com.metrolist.music.ui.component.BottomSheetState
@@ -322,8 +323,10 @@ fun BottomSheetPlayer(
     }
     val gradientColorsCache = remember { mutableMapOf<String, List<Color>>() }
 
-    if (!canSkipNext && automix.isNotEmpty()) {
-        playerConnection.service.addToQueueAutomix(automix[0], 0)
+    LaunchedEffect(canSkipNext, automix.firstOrNull(), isListenTogetherGuest, mediaMetadata?.id) {
+        if (!canSkipNext && !isListenTogetherGuest && mediaMetadata != null && !playerConnection.player.hasNextMediaItem()) {
+            automix.firstOrNull()?.let(playerConnection.service::addToQueueAutomix)
+        }
     }
 
     val defaultGradientColors = listOf(MaterialTheme.colorScheme.surface, MaterialTheme.colorScheme.surfaceVariant)
@@ -657,7 +660,7 @@ fun BottomSheetPlayer(
         onDismiss =
             if (!isListenTogetherGuest) {
                 {
-                    playerConnection.service.clearAutomix()
+                    playerConnection.service.adoptQueue(EmptyQueue)
                     playerConnection.player.stop()
                     playerConnection.player.clearMediaItems()
                 }

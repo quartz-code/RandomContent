@@ -120,6 +120,67 @@ class ImportModelTest {
     }
 
     @Test
+    fun bulkSelectionOnlyChangesVisibleRows() = withModel { model, _ ->
+        model.start(list)
+        until { model.phase.value == ImportModel.Phase.Review }
+        val unsure = model.rows.value.filter { it.status == TrackMatcher.Status.UNSURE }
+        model.setAllIncluded(false, unsure)
+        assertEquals(listOf("yt_found", "yt_found2"), model.chosenSongs().map { it.id })
+        model.setAllIncluded(false)
+        model.setAllIncluded(true, unsure)
+        assertEquals(listOf("yt_unsure"), model.chosenSongs().map { it.id })
+    }
+
+    @Test
+    fun retryContinuesTheSamePlaylistFromTheFirstRejectedSong() = runBlocking {
+        val writes = mutableListOf<String>()
+        var creations = 0
+        val account = object : ImportModel.AccountWriter {
+            override suspend fun createPlaylist(title: String) = "p${++creations}"
+            override suspend fun addToPlaylist(playlistId: String, videoId: String): Boolean {
+                writes += "$playlistId/$videoId"
+                return writes.size != 2
+            }
+            override suspend fun like(videoId: String): Boolean = error("wrong destination")
+        }
+        val model = ImportModel(this, matcher, account)
+        val destination = ImportModel.Destination.NewPlaylist("X")
+        model.start(list)
+        until { model.phase.value == ImportModel.Phase.Review }
+        model.save(destination)
+        until { model.phase.value == ImportModel.Phase.Review }
+        assertTrue(model.saveFailed.value)
+        assertEquals("X", model.retryPlaylistName)
+        model.save(destination)
+        until { model.phase.value is ImportModel.Phase.Done }
+        assertEquals(1, creations)
+        assertEquals(listOf("p1/yt_found", "p1/yt_unsure", "p1/yt_unsure", "p1/yt_found2"), writes)
+        assertEquals<ImportModel.Phase>(ImportModel.Phase.Done(3, destination), model.phase.value)
+    }
+
+    @Test
+    fun switchingAccountsStopsRemainingLikes() = runBlocking {
+        val writes = mutableListOf<String>()
+        val account = object : ImportModel.AccountWriter {
+            override var session = Any()
+            override suspend fun createPlaylist(title: String): String = error("wrong destination")
+            override suspend fun addToPlaylist(playlistId: String, videoId: String): Boolean = error("wrong destination")
+            override suspend fun like(videoId: String): Boolean {
+                writes += videoId
+                session = Any()
+                return true
+            }
+        }
+        val model = ImportModel(this, matcher, account)
+        model.start(list)
+        until { model.phase.value == ImportModel.Phase.Review }
+        model.save(ImportModel.Destination.Liked)
+        until { model.phase.value == ImportModel.Phase.Review }
+        assertTrue(model.saveFailed.value)
+        assertEquals(listOf("yt_found2"), writes)
+    }
+
+    @Test
     fun aStoppedSearchWritesNothing() {
         val slow: suspend (ImportedTrack) -> TrackMatcher.Match = { track ->
             // Like the YouTube client, which turns cancellation into a failed result and returns.

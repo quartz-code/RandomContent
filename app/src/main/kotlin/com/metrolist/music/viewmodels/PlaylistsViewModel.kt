@@ -38,11 +38,11 @@ constructor(
     val allPlaylists =
         context.dataStore.data
             .map {
-                it[AddToPlaylistSortTypeKey].toEnum(PlaylistSortType.CREATE_DATE) to (it[AddToPlaylistSortDescendingKey]
-                    ?: true)
+                it[AddToPlaylistSortTypeKey].toEnum(PlaylistSortType.NAME) to (it[AddToPlaylistSortDescendingKey]
+                    ?: false)
             }.distinctUntilChanged()
             .flatMapLatest { (sortType, descending) ->
-                database.playlists(sortType, descending)
+                database.playlists(sortType, descending).map { playlists -> playlists.filter { it.playlist.isEditable } }
             }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     // Suspend function that waits for sync to complete

@@ -108,7 +108,6 @@ fun SongMenu(
     originalSong: Song,
     event: Event? = null,
     playlistSong: PlaylistSong? = null,
-    playlistBrowseId: String? = null,
     onDismiss: () -> Unit,
     isFromCache: Boolean = false,
 ) {
@@ -467,12 +466,7 @@ fun SongMenu(
                             }
                         }
                     } else {
-                        // Regular song: toggle like
-                        val s = song.song.toggleLike()
-                        database.query {
-                            update(s)
-                        }
-                        syncUtils.likeSong(s)
+                        syncUtils.setSongsLiked(listOf(song.toMediaMetadata()), !isFavorite)
                     }
                 },
             ) {
@@ -829,27 +823,8 @@ fun SongMenu(
                                         )
                                     },
                                     onClick = {
-                                        playlistSong.let { ps ->
-                                            val capturedSetVideoId = ps.map.setVideoId
-                                            database.transaction {
-                                                move(
-                                                    ps.map.playlistId,
-                                                    ps.map.position,
-                                                    Int.MAX_VALUE
-                                                )
-                                                delete(ps.map.copy(position = Int.MAX_VALUE))
-                                            }
-                                            playlistBrowseId?.let { browseId ->
-                                                syncUtils.scheduleRemoveFromPlaylist(
-                                                    browseId,
-                                                    ps.map.songId,
-                                                    ps.map.playlistId
-                                                ) {
-                                                    capturedSetVideoId
-                                                }
-                                            }
-                                            onDismiss()
-                                        }
+                                        syncUtils.removePlaylistSongs(listOf(playlistSong.map))
+                                        onDismiss()
                                     },
                                 ),
                             )

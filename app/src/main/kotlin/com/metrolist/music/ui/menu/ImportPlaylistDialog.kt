@@ -12,7 +12,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.TextFieldValue
@@ -21,7 +20,6 @@ import com.metrolist.music.R
 import com.metrolist.music.db.entities.PlaylistEntity
 import com.metrolist.music.ui.component.TextFieldDialog
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
 
 @Composable
@@ -31,14 +29,11 @@ fun ImportPlaylistDialog(
     playlistTitle: String,
     onDismiss: () -> Unit,
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val database = LocalDatabase.current
     val coroutineScope = rememberCoroutineScope()
 
     val textFieldValue by remember { mutableStateOf(TextFieldValue(text = playlistTitle)) }
-    var songIds by remember {
-        mutableStateOf<List<String>?>(null) // list is not saveable
-    }
-
     if (isVisible) {
         TextFieldDialog(
             icon = { Icon(painter = painterResource(R.drawable.add), contentDescription = null) },
@@ -47,20 +42,20 @@ fun ImportPlaylistDialog(
             autoFocus = false,
             onDismiss = onDismiss,
             onDone = { finalName ->
-                val newPlaylist = PlaylistEntity(
-                    name = finalName
-                )
-                database.query { insert(newPlaylist) }
-
                 coroutineScope.launch(Dispatchers.IO) {
-                    val playlist = database.playlist(newPlaylist.id).firstOrNull()
-
-                    if (playlist != null) {
-                        songIds = onGetSong()
-                        database.addSongsToPlaylist(playlist, songIds!!.map { it to null })
+                    val songIds = onGetSong()
+                    if (songIds.isEmpty()) {
+                        kotlinx.coroutines.withContext(Dispatchers.Main) {
+                            android.widget.Toast.makeText(context, R.string.error_unknown, android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                        return@launch
                     }
-
-                    onDismiss()
+                    val newPlaylist = PlaylistEntity.local(finalName)
+                    database.withTransaction {
+                        insert(newPlaylist)
+                        val playlist = checkNotNull(playlistBlocking(newPlaylist.id))
+                        addSongsToPlaylist(playlist, songIds.map { it to null })
+                    }
                 }
             }
         )

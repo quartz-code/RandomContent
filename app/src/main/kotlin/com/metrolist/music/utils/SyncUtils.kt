@@ -32,6 +32,7 @@ import com.metrolist.music.db.entities.SongEntity
 import com.metrolist.music.extensions.collectLatest
 import com.metrolist.music.extensions.isInternetConnected
 import com.metrolist.music.extensions.isSyncEnabled
+import com.metrolist.music.models.MediaMetadata
 import com.metrolist.music.models.toMediaMetadata
 import com.metrolist.music.playback.DownloadUtil
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -56,7 +57,6 @@ import java.time.ZoneOffset
 import javax.inject.Inject
 import javax.inject.Singleton
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicInteger
 
 sealed class SyncOperation {
     data object FullSync : SyncOperation()
@@ -229,6 +229,38 @@ internal fun setVideoIdUpdatesForAddedSongs(
     return updates
 }
 
+internal fun playlistSnapshotIsCurrent(
+    beforeFetch: List<PlaylistSongMap>,
+    current: List<PlaylistSongMap>,
+    editing: Boolean,
+): Boolean = !editing && beforeFetch == current
+
+// A setVideoId identifies one occurrence. Pending rows have no ID until the server confirms the add.
+internal fun playlistRemovalTargets(
+    removed: List<PlaylistSongMap>,
+    retained: List<PlaylistSongMap>,
+    remote: List<SongItem>,
+): List<Pair<String, String>> {
+    val reserved = retained.mapNotNullTo(mutableSetOf()) { it.setVideoId }
+    val targets = mutableListOf<Pair<String, String>>()
+    for (row in removed) {
+        val id = row.setVideoId ?: continue
+        if (reserved.add(id)) targets += row.songId to id
+    }
+    val pending = removed.filter { it.setVideoId == null }.groupingBy { it.songId }.eachCount()
+    if (pending.isEmpty()) return targets
+    val unresolved = retained.filter { it.setVideoId == null }.mapTo(mutableSetOf()) { it.songId }
+    val candidates = remote.filter { it.id in pending }.groupBy { it.id }
+    for ((songId, count) in pending) {
+        // Ambiguous copies must not cost the listener a song they kept.
+        if (songId in unresolved) continue
+        val ids = candidates[songId].orEmpty().mapNotNull { it.setVideoId }.distinct().filterNot { it in reserved }
+        if (ids.size != count) continue
+        for (id in ids) if (reserved.add(id)) targets += songId to id
+    }
+    return targets
+}
+
 @Singleton
 class SyncUtils @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -250,7 +282,7 @@ class SyncUtils @Inject constructor(
 
     private var lastfmSendLikes = false
     @Volatile private var cachedLastSyncEpoch: Long = 0L
-    private val playlistsBeingModified = ConcurrentHashMap<String, AtomicInteger>()
+    private val playlistsBeingModified = ConcurrentHashMap<String, Int>()
     private val playlistEditMutex = Mutex()
     private var lastPlaylistEditAtMs = 0L
 
@@ -281,17 +313,15 @@ class SyncUtils @Inject constructor(
             .onFailure { Timber.w(it, "Failed to write sync snapshot $name") }
     }
     private fun markPlaylistModifying(playlistId: String) {
-        playlistsBeingModified.getOrPut(playlistId) { AtomicInteger(0) }.incrementAndGet()
+        playlistsBeingModified.compute(playlistId) { _, count -> (count ?: 0) + 1 }
     }
 
     private fun unmarkPlaylistModifying(playlistId: String) {
-        playlistsBeingModified[playlistId]?.let { counter ->
-            if (counter.decrementAndGet() <= 0) playlistsBeingModified.remove(playlistId)
-        }
+        playlistsBeingModified.computeIfPresent(playlistId) { _, count -> if (count > 1) count - 1 else null }
     }
 
     private fun isPlaylistBeingModified(playlistId: String): Boolean =
-        (playlistsBeingModified[playlistId]?.get() ?: 0) > 0
+        playlistsBeingModified.containsKey(playlistId)
 
     private fun findSongIdsWithoutArtists(songIds: Collection<String>): Set<String> =
         songIds
@@ -500,6 +530,31 @@ class SyncUtils @Inject constructor(
             cachedLastSyncEpoch = now
             context.safeDataStoreEdit { settings ->
                 settings[LastFullSyncKey] = now
+            }
+        }
+    }
+
+    fun setSongsLiked(songs: List<MediaMetadata>, liked: Boolean) {
+        syncScope.launch {
+            val changed = database.updateSelection(songs) { current ->
+                if (current.liked == liked) current else current.toggleLike(syncToYouTube = false)
+            }
+            val download = liked && context.dataStore.get(AutoDownloadOnLikeKey, true)
+            changed.forEach { song ->
+                likeSong(song)
+                if (download) downloadUtil.get().download(song.id)
+            }
+        }
+    }
+
+    fun setSongsInLibrary(songs: List<MediaMetadata>, saved: Boolean) {
+        syncScope.launch {
+            val changed = database.updateSelection(songs) { it.withLibraryMembership(saved) }
+            if (isLoggedIn()) {
+                changed.forEach { song ->
+                    YouTube.toggleSongLibrary(song.id, saved)
+                        .onFailure { Timber.w(it, "Failed to change library membership for ${song.id}") }
+                }
             }
         }
     }
@@ -1493,7 +1548,9 @@ class SyncUtils @Inject constructor(
             return@withContext
         }
 
-
+        val beforeFetch = database.playlistEntitiesByNameAsc()
+            .filter { it.browseId != null }
+            .associateBy { it.browseId }
         withRetry {
             YouTube.library("FEmusic_liked_playlists").completed()
         }.onSuccess { result ->
@@ -1507,12 +1564,10 @@ class SyncUtils @Inject constructor(
 
                     executeCleanupDuplicatePlaylists()
 
-                    val localPlaylists = database.playlistEntitiesByNameAsc().toMutableList()
-                    localPlaylists.filterNot { it.browseId in remoteIds }
-                        .filterNot { it.browseId == null }
+                    beforeFetch.values.filter { it.browseId !in remoteIds && it.bookmarkedAt != null }
                         .forEach { playlist ->
                             try {
-                                database.update(playlist.localToggleLike())
+                                database.applyPlaylistBookmarkSnapshot(playlist, null)
                                 delay(DB_OPERATION_DELAY_MS)
                             } catch (e: Exception) {
                                 Timber.e(e, "Failed to update playlist: ${playlist.id}")
@@ -1521,32 +1576,9 @@ class SyncUtils @Inject constructor(
 
                     for (playlist in remotePlaylists) {
                         try {
-                            var playlistEntity = localPlaylists.find { it.browseId == playlist.id }
-
-                            if (playlistEntity == null) {
-                                playlistEntity = PlaylistEntity(
-                                    name = playlist.title,
-                                    browseId = playlist.id,
-                                    thumbnailUrl = playlist.thumbnail,
-                                    isEditable = playlist.isEditable,
-                                    bookmarkedAt = LocalDateTime.now(),
-                                    remoteSongCount = playlist.songCountText?.let {
-                                        Regex("""\d+""").find(it)?.value?.toIntOrNull()
-                                    },
-                                    playEndpointParams = playlist.playEndpoint?.params,
-                                    shuffleEndpointParams = playlist.shuffleEndpoint?.params,
-                                    radioEndpointParams = playlist.radioEndpoint?.params
-                                )
-                                database.insert(playlistEntity)
-                                localPlaylists.add(playlistEntity)
-                                Timber.d("syncSavedPlaylists: Created new playlist ${playlist.title} (${playlist.id})")
-                            } else {
-                                database.update(playlistEntity, playlist)
-                                Timber.d("syncSavedPlaylists: Updated existing playlist ${playlist.title} (${playlist.id})")
-                            }
-
-                            if (!isPlaylistBeingModified(playlistEntity.id)) {
-                                executeSyncPlaylist(playlist.id, playlistEntity.id)
+                            val localId = database.applyPlaylistBookmarkSnapshot(beforeFetch[playlist.id], playlist) ?: continue
+                            if (!isPlaylistBeingModified(localId)) {
+                                executeSyncPlaylist(playlist.id, localId)
                                 delay(DB_OPERATION_DELAY_MS)
                             } else {
                                 Timber.d("Skipping playlist ${playlist.title} — remove in progress")
@@ -1600,6 +1632,12 @@ class SyncUtils @Inject constructor(
     }
 
     private suspend fun executeSyncPlaylist(browseId: String, playlistId: String) = withContext(Dispatchers.IO) {
+        if (isPlaylistBeingModified(playlistId)) return@withContext
+        val localSongs = database.playlistSongMaps(playlistId, from = 0)
+        // Recheck inside each write transaction, even if a concurrent edit finished during the fetch.
+        fun stillCurrent() = playlistSnapshotIsCurrent(
+            localSongs, database.playlistSongMaps(playlistId, from = 0), isPlaylistBeingModified(playlistId),
+        )
         Timber.d("syncPlaylist: Starting sync for browseId=$browseId, playlistId=$playlistId")
 
         withRetry {
@@ -1616,7 +1654,6 @@ class SyncUtils @Inject constructor(
                     }
 
                     val remoteIds = songs.map { it.id }
-                    val localSongs = database.playlistSongMaps(playlistId, from = 0)
                     val localIds = localSongs.map { it.songId }
                     val songIdsWithoutArtists = database.playlistSongIdsWithoutArtists(playlistId).toSet()
 
@@ -1630,11 +1667,12 @@ class SyncUtils @Inject constructor(
                         val setVideoIdRepairs = setVideoIdBackfills(localSongs, songs.map { it.setVideoId })
                         if (metadataRepairs.isNotEmpty() || setVideoIdRepairs.isNotEmpty()) {
                             database.withTransaction {
+                                if (!stillCurrent()) return@withTransaction
                                 metadataRepairs.forEach(::insert)
                                 setVideoIdRepairs.forEach { database.update(it) }
+                                Timber.d("syncPlaylist: Backfilled ${setVideoIdRepairs.size} setVideoIds")
                             }
                         }
-                        Timber.d("syncPlaylist: Local and remote are in sync, backfilled ${setVideoIdRepairs.size} setVideoIds")
                         return@onSuccess
                     }
 
@@ -1647,6 +1685,7 @@ class SyncUtils @Inject constructor(
                     val preservedSongs = preservedLocalSongs(localSongs, remoteIds, songs.map { it.setVideoId })
 
                     database.withTransaction {
+                        if (!stillCurrent()) return@withTransaction
                         database.clearPlaylist(playlistId)
                         metadataInserts.forEach(database::insert)
 
@@ -1665,8 +1704,8 @@ class SyncUtils @Inject constructor(
                                 )
                             )
                         }
+                        Timber.d("syncPlaylist: Successfully synced playlist")
                     }
-                    Timber.d("syncPlaylist: Successfully synced playlist")
                 } catch (e: Exception) {
                     Timber.e(e, "Error processing playlist sync")
                 }
@@ -1804,12 +1843,10 @@ class SyncUtils @Inject constructor(
             YouTube.playlist(browseId).completed().getOrThrow()
         }.onSuccess { page ->
             try {
-                val localSongs = database.playlistSongMaps(playlistId, from = 0)
-                val updates = setVideoIdUpdatesForAddedSongs(confirmedSongIds, page.songs, localSongs)
-                if (updates.isNotEmpty()) {
-                    database.withTransaction {
-                        updates.forEach { database.update(it) }
-                    }
+                database.withTransaction {
+                    val localSongs = playlistSongMaps(playlistId, from = 0)
+                    val updates = setVideoIdUpdatesForAddedSongs(confirmedSongIds, page.songs, localSongs)
+                    updates.forEach { update(it) }
                     Timber.d("backfillAddedSetVideoIds: Stored ${updates.size} setVideoIds for playlist $playlistId")
                 }
             } catch (e: Exception) {
@@ -1821,44 +1858,45 @@ class SyncUtils @Inject constructor(
         }
     }
 
-    fun scheduleRemoveFromPlaylist(
-        browseId: String,
-        songId: String,
-        playlistId: String,
-        getSetVideoId: suspend () -> String?
-    ) {
+    fun removePlaylistSongs(rows: List<PlaylistSongMap>) {
+        val playlistId = rows.firstOrNull()?.playlistId ?: return
+        val rowIds = rows.mapTo(mutableSetOf()) { it.id }
         markPlaylistModifying(playlistId)
         syncScope.launch {
             try {
-                runQueuedPlaylistEdit {
-                    var setVideoId = getSetVideoId()
-
-                    if (setVideoId == null) {
-                        Timber.w("scheduleRemoveFromPlaylist: setVideoId not in DB, fetching from YouTube")
-                        for (attempt in 0 until 3) {
-                            setVideoId = runCatching {
-                                YouTube.playlist(browseId).completed().getOrThrow()
-                                    .songs.lastOrNull { it.id == songId }?.setVideoId
-                            }.getOrNull()
-                            if (setVideoId != null) break
-                            if (attempt < 2) delay(2_000L)
-                        }
+                val playlist = database.playlistBlocking(playlistId)?.playlist ?: return@launch
+                if (!playlist.isEditable) return@launch
+                val removed = database.removePlaylistSongs(playlistId, rowIds)
+                val browseId = playlist.browseId ?: return@launch
+                if (removed.isEmpty()) return@launch
+                val retained = database.playlistSongMaps(playlistId, from = Int.MIN_VALUE)
+                var targets = playlistRemovalTargets(removed, retained, emptyList())
+                if (removed.any { it.setVideoId == null }) {
+                    for (attempt in 0 until 3) {
+                        val page = YouTube.playlist(browseId).completed().getOrNull()
+                        if (page != null) targets = playlistRemovalTargets(removed, retained, page.songs)
+                        if (targets.size == removed.size) break
+                        if (attempt < 2) delay(2_000L)
                     }
-
-                    if (setVideoId == null) {
-                        Timber.w("scheduleRemoveFromPlaylist: setVideoId not found on YouTube, skipping remove for songId=$songId")
-                        return@runQueuedPlaylistEdit
-                    }
-
-                    YouTube.removeFromPlaylist(browseId, songId, setVideoId).getOrThrow()
                 }
-                delay(3_000L)
-            } catch (e: Exception) {
-                Timber.e(e, "Failed to remove song $songId from playlist $browseId")
+                if (targets.size != removed.size) {
+                    Timber.w("Skipping ambiguous or missing playlist occurrences for $playlistId")
+                }
+                for ((songId, setVideoId) in targets) {
+                    try {
+                        runQueuedPlaylistEdit {
+                            YouTube.removeFromPlaylist(browseId, songId, setVideoId).getOrThrow()
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Timber.e(e, "Failed to remove song $songId from playlist $browseId")
+                    }
+                }
+                if (targets.isNotEmpty()) delay(3_000L)
             } finally {
                 unmarkPlaylistModifying(playlistId)
             }
         }
     }
-
 }

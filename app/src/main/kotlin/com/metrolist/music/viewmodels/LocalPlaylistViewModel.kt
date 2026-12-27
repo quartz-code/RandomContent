@@ -11,6 +11,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.metrolist.innertube.YouTube
 import com.metrolist.innertube.models.PlaylistItem
+import com.metrolist.music.constants.HideExplicitKey
 import com.metrolist.music.constants.HideVideoSongsKey
 import com.metrolist.music.constants.PlaylistSongSortDescendingKey
 import com.metrolist.music.constants.PlaylistSongSortType
@@ -61,14 +62,13 @@ constructor(
                     Triple(
                         it[PlaylistSongSortTypeKey].toEnum(PlaylistSongSortType.CUSTOM),
                         it[PlaylistSongSortDescendingKey] ?: true,
-                        it[HideVideoSongsKey] ?: false
+                        (it[HideVideoSongsKey] ?: false) to (it[HideExplicitKey] ?: false),
                     )
                 }.distinctUntilChanged(),
-        ) { songs, (sortType, sortDescending, hideVideoSongs) ->
-            val filteredSongs = if (hideVideoSongs) {
-                songs.filter { !it.song.song.isVideo }
-            } else {
-                songs
+        ) { songs, (sortType, sortDescending, filters) ->
+            val (hideVideoSongs, hideExplicit) = filters
+            val filteredSongs = songs.filterNot {
+                (hideVideoSongs && it.song.song.isVideo) || (hideExplicit && it.song.song.explicit)
             }
             when (sortType) {
                 PlaylistSongSortType.CUSTOM -> filteredSongs
@@ -92,18 +92,6 @@ constructor(
         }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     init {
-        viewModelScope.launch {
-            val sortedSongs =
-                playlistSongs.first().sortedWith(compareBy({ it.map.position }, { it.map.id }))
-            database.transaction {
-                sortedSongs.forEachIndexed { index, playlistSong ->
-                    if (playlistSong.map.position != index) {
-                        update(playlistSong.map.copy(position = index))
-                    }
-                }
-            }
-        }
-
         viewModelScope.launch {
             val localPlaylist = playlist.first { it != null }
             val browseId = localPlaylist?.playlist?.browseId

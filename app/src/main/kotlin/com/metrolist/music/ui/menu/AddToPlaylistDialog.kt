@@ -5,6 +5,7 @@
 
 package com.metrolist.music.ui.menu
 
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
@@ -25,6 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -88,6 +90,7 @@ fun AddToPlaylistDialog(
     onDismiss: () -> Unit,
     viewModel: PlaylistsViewModel = hiltViewModel()
 ) {
+    val context = LocalContext.current
     val database = LocalDatabase.current
     val syncUtils = LocalSyncUtils.current
     val coroutineScope = rememberCoroutineScope()
@@ -112,18 +115,9 @@ fun AddToPlaylistDialog(
         mutableStateOf(false)
     }
 
-    var showDuplicateDialog by remember {
-        mutableStateOf(false)
-    }
-    var selectedPlaylist by remember {
-        mutableStateOf<Playlist?>(null)
-    }
-    var songIds by remember {
-        mutableStateOf<List<String>?>(null)
-    }
-    var duplicates by remember {
-        mutableStateOf(emptyList<String>())
-    }
+    var adding by remember { mutableStateOf(false) }
+    var pending by remember { mutableStateOf<PlaylistAddition?>(null) }
+    var songIds by remember { mutableStateOf<List<String>?>(null) }
     var playlistsContainingSong by remember {
         mutableStateOf<Set<String>>(emptySet())
     }
@@ -148,6 +142,7 @@ fun AddToPlaylistDialog(
     }
     LaunchedEffect(isVisible, songIds, playlists) {
         if (!isVisible) {
+            pending = null
             songIds = null
             playlistsContainingSong = emptySet()
             return@LaunchedEffect
@@ -301,16 +296,24 @@ fun AddToPlaylistDialog(
                     .padding(horizontal = 8.dp, vertical = 2.dp)
                     .clip(RoundedCornerShape(16.dp))
                     .background(rowBg)
-                    .clickable {
-                        selectedPlaylist = playlist
-                        coroutineScope.launch(Dispatchers.IO) {
-                            songIds = onGetSong()
-                            duplicates = database.playlistDuplicatesBatched(playlist.id, songIds!!)
-                            if (duplicates.isNotEmpty()) {
-                                showDuplicateDialog = true
-                            } else {
-                                addSongsAndSync(playlist, songIds!!)
-                                withContext(Dispatchers.Main) { onDismiss() }
+                    .clickable(enabled = !adding) {
+                        if (adding) return@clickable
+                        adding = true
+                        coroutineScope.launch {
+                            try {
+                                val addition = withContext(Dispatchers.IO) {
+                                    database.preparePlaylistAddition(playlist, onGetSong())
+                                }
+                                if (addition == null) {
+                                    Toast.makeText(context, R.string.no_results_found, Toast.LENGTH_SHORT).show()
+                                } else if (addition.duplicateCount > 0) {
+                                    pending = addition
+                                } else {
+                                    addSongsAndSync(playlist, addition.ids)
+                                    onDismiss()
+                                }
+                            } finally {
+                                adding = false
                             }
                         }
                     }
@@ -327,61 +330,63 @@ fun AddToPlaylistDialog(
         )
     }
 
-    // duplicate songs warning
-        if (showDuplicateDialog) {
-            DefaultDialog(
-                title = { Text(stringResource(R.string.duplicates)) },
-                buttons = {
-                    TextButton(
-                        onClick = {
-                            showDuplicateDialog = false
-                            coroutineScope.launch(Dispatchers.IO) {
-                                addSongsAndSync(
-                                    selectedPlaylist!!,
-                                    songIds!!.filter { !duplicates.contains(it) }
-                                )
-                                withContext(Dispatchers.Main) { onDismiss() }
-                            }
-                        }
-                    ) {
-                        Text(stringResource(R.string.skip_duplicates))
-                    }
-
-                    TextButton(
-                        onClick = {
-                            showDuplicateDialog = false
-                            coroutineScope.launch(Dispatchers.IO) {
-                                addSongsAndSync(selectedPlaylist!!, songIds!!)
-                                withContext(Dispatchers.Main) { onDismiss() }
-                            }
-                        }
-                    ) {
-                        Text(stringResource(R.string.add_anyway))
-                    }
-
-                    TextButton(
-                        onClick = {
-                            showDuplicateDialog = false
-                        }
-                    ) {
-                        Text(stringResource(android.R.string.cancel))
-                    }
-                },
-                onDismiss = {
-                    showDuplicateDialog = false
+    if (isVisible) pending?.let { addition ->
+        DuplicateSongsDialog(addition, onCancel = { pending = null }) { ids ->
+            pending = null
+            adding = true
+            coroutineScope.launch {
+                try {
+                    addSongsAndSync(addition.playlist, ids)
+                    onDismiss()
+                } finally {
+                    adding = false
                 }
-            ) {
-                Text(
-                    text = if (duplicates.size == 1) {
-                        stringResource(R.string.duplicates_description_single)
-                    } else {
-                        stringResource(R.string.duplicates_description_multiple, duplicates.size)
-                    },
-                    textAlign = TextAlign.Start,
-                    modifier = Modifier.align(Alignment.Start)
-                )
             }
         }
+    }
+}
+
+internal suspend fun DatabaseDao.preparePlaylistAddition(playlist: Playlist, ids: List<String>): PlaylistAddition? {
+    if (ids.isEmpty()) return null
+    return PlaylistAddition(playlist, ids, playlistDuplicatesBatched(playlist.id, ids))
+}
+
+internal class PlaylistAddition(val playlist: Playlist, val ids: List<String>, existing: List<String>) {
+    val newIds = ids.filter(existing.toMutableSet()::add)
+    val duplicateCount = ids.size - newIds.size
+}
+
+@Composable
+internal fun DuplicateSongsDialog(
+    addition: PlaylistAddition,
+    onCancel: () -> Unit,
+    onConfirm: (List<String>) -> Unit,
+) {
+    DefaultDialog(
+        title = { Text(stringResource(R.string.duplicates)) },
+        buttons = {
+            TextButton(onClick = { onConfirm(addition.newIds) }) {
+                Text(stringResource(R.string.skip_duplicates))
+            }
+            TextButton(onClick = { onConfirm(addition.ids) }) {
+                Text(stringResource(R.string.add_anyway))
+            }
+            TextButton(onClick = onCancel) {
+                Text(stringResource(android.R.string.cancel))
+            }
+        },
+        onDismiss = onCancel,
+    ) {
+        Text(
+            text = if (addition.duplicateCount == 1) {
+                stringResource(R.string.duplicates_description_single)
+            } else {
+                stringResource(R.string.duplicates_description_multiple, addition.duplicateCount)
+            },
+            textAlign = TextAlign.Start,
+            modifier = Modifier.align(Alignment.Start),
+        )
+    }
 }
 
 internal const val MAX_PLAYLIST_DUPLICATES_BATCH_SIZE = 500
